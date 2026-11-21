@@ -119,6 +119,48 @@
 - **Paneles Operativos:** Top 5 Alertas de Existencias Críticas (agotados o bajo stock mínimo) y Top 5 Ventas Recientes en Mostrador.
 - **Tolerancia a Estados No Aprovisionados:** Renderizado seguro y limpio sin excepciones para empresas pendientes de despliegue de base de datos.
 
+### Q. Inventario Avanzado: Devoluciones, Conteos Físicos, Alertas y Consistencia de Kardex (Fase 20)
+
+- **Devoluciones y Transferencias (`InventoryStockService`):** Soporte para devoluciones de cliente (`return_in` / `customer_return`), devoluciones a proveedor (`return_out` / `supplier_return`) y endpoint HTTP de transferencia entre almacenes (`POST /inventory/transfer`).
+- **Conteos Físicos y Conciliación (`InventoryCountService`):** Tablas `inventory_counts` e `inventory_count_items` con correlativo `CF-000001`, registro de conteo real, cierre transaccional con recálculo contra stock en vivo y generación automática de movimientos `count_in`/`count_out` en el Kardex.
+- **Alertas Multinivel y Umbrales:** Configuración de `min_quantity` y `max_quantity` (`POST /inventory/thresholds`) y clasificación automática en `out_of_stock`, `low_stock` y `over_stock`.
+- **Auditoría Matemática del Kardex (`verifyConsistency`):** Endpoint `GET /inventory/consistency` y filtros por almacén/tipo/fecha en `GET /inventory/kardex/{product}` que comprueban la cadena cronológica de `stock_movements` y su cuadre exacto contra `product_stocks`.
+
+### R. Compras y Proveedores: Cotizaciones, Órdenes de Compra y Recepción de Mercadería (Fase 21)
+
+- **Proveedores (`suppliers`):** Directorio aislado por empresa con índice parcial único por documento, contacto y días de crédito.
+- **Cotizaciones y Órdenes de Compra (`PurchaseQuoteService`, `PurchaseOrderService`):** Correlativos `COTC-XXXXXX` y `OC-XXXXXX`, liquidación tributaria (18% IGV), conversión a OC y flujo de aprobación/anulación sin alterar el inventario.
+- **Recepciones Parciales/Totales (`PurchaseReceiptService`):** Correlativo `REC-XXXXXX` con validación estricta de cantidades pendientes e ingreso atómico al Kardex (`StockMovementType::Purchase`, `reference_type = purchase_receipt`) únicamente por las cantidades efectivamente recibidas.
+- **Interfaz SPA:** Pantalla `/app/{company:slug}/purchases` con 4 pestañas (Órdenes, Cotizaciones, Recepciones y Proveedores) y acceso contextual en `AppSidebar`.
+
+### S. Ciclo Completo de Ventas: Cotizaciones, Pedidos, Descuentos y Reglas de Stock (Fase 22)
+
+- **Cotizaciones de Venta (`SalesQuoteService`):** Tablas `sales_quotes` y `sales_quote_items` (`COTV-XXXXXX`) con vigencia y conversión a pedido en borrador o venta directa sin afectar stock.
+- **Descuentos e Impuestos (`SalesCalculationService`):** Descuentos por línea (`discount_percent` / `discount_amount`) y globales (`percentage` / `fixed`) prorrateados con exactitud tributaria sobre ítems gravados (18% IGV), exonerados e inafectos.
+- **Ciclo de Vida y Reversión de Stock (`SalesOrderService`):** Pedidos en `draft` (sin rebaja), confirmación (`confirmed`, rebaja atómica), completado (`completed`, sin rebaja duplicada) y anulación (`sales.orders.cancel`) con reversión automática al Kardex (`StockMovementType::ReturnIn`).
+
+### T. Notas de Venta, Formalización y Motor de Emisión Electrónica Extensible (Fase 23)
+
+- **Notas de Venta (`SalesNoteService`):** Emisión `NV-XXXXXX` con rebaja atómica de stock, anulación con reversión al Kardex y formalización hacia Boleta/Factura electrónica sin duplicar rebajas de stock.
+- **Arquitectura Extensible `SunatBilling`:** Contrato `ElectronicBillingProviderInterface` con implementación `SunatDirectProvider` (UBL 2.1 vía `Ubl21XmlBuilder`, hash SHA-256 y SOAP SUNAT Beta/Producción) y `PseOseRestProvider` (API REST configurable por empresa), credenciales cifradas en reposo (`encrypted`), series con `lockForUpdate()` y conservación aislada de XML/CDR en `companies/{company_id}/billing/...`.
+- **Interfaz SPA:** Pantalla `/app/{company:slug}/billing` (Comprobantes, Notas de Venta, Series y Configuración de Emisor) y enlace en `AppSidebar`.
+
+### U. Consulta de Estados/CDR, Reintentos y Documentos de Corrección SUNAT (Fase 24)
+
+- **Resiliencia y Conservación (`ElectronicBillingService`):** Consulta de estado/CDR (`POST /billing/documents/{document}/query-status`), reintento controlado de documentos fallidos/pendientes (`POST /billing/documents/{document}/retry`, `attempts_count`) y descarga de CDR (`GET /billing/documents/{document}/cdr`).
+- **Documentos de Corrección:** Emisión de **Nota de Crédito (`07`, `FC01`/`BC01`)** con reingreso atómico opcional al Kardex (`StockMovementType::ReturnIn`), **Nota de Débito (`08`, `FD01`/`BD01`)** y **Comunicación de Baja** (`RA-YYYYMMDD-XXXXX`, estado `voided`) protegidos por `billing.invoices.cancel` / `billing.invoices.issue`.
+
+### V. API REST de Integración Tienda Virtual (`storefront_api`) e Integración Transversal IAM (Fase 25)
+
+- **Credenciales y Aislamiento (`AuthenticateStorefrontApiKey`):** Llaves API por empresa con hash SHA-256 (`central.storefront_api_keys`), validación de licencia `storefront_api` y modo solo lectura en periodo de gracia, conexión tenant aislada y desconexión garantizada en `terminate()`.
+- **Endpoints REST (`/api/v1/storefront/*`):** Catálogo con precios efectivos, consulta rápida de stock, recepción idempotente de pedidos online (`external_reference` único) con upsert de cliente y descuento atómico de stock, y consulta de estado con comprobante electrónico.
+- **Sincronización IAM (`RoleTemplateSyncService`):** Comando `php artisan iam:sync-role-templates` para propagación idempotente de permisos hacia empresas existentes y panel interno `/app/{company:slug}/integrations/storefront`.
+
+### W. Pruebas Integrales Multirrol y Respaldo/Restauración PostgreSQL (Fase 26 — Cierre)
+
+- **Respaldo y Restauración (`DatabaseBackupService`):** Comandos `php artisan db:backup-system` y `php artisan db:restore-tenant` con manifiesto JSON y checksum SHA-256, validación anti-cruce de empresa en restauración y re-aplicación automática de privilegios DML mínimos (`rec_app_{id}`).
+- **Validación Integral (`EndToEndMultiRoleValidationTest.php`):** Pruebas de los 4 roles (`company_owner`, `company_admin`, `warehouse_keeper`, `sales_cashier`), aislamiento entre empresas A y B, flujos completos de inventario/compras/ventas/facturación, recuperación de errores HTTP 503 e integridad de respaldos.
+
 ---
 
 ## 2. Tecnologías y Versiones Verificadas

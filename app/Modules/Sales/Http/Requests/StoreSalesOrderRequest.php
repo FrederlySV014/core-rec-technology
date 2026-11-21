@@ -5,6 +5,7 @@ namespace App\Modules\Sales\Http\Requests;
 use App\Modules\Catalog\Models\PriceList;
 use App\Modules\Catalog\Models\Product;
 use App\Modules\Inventory\Models\Warehouse;
+use App\Modules\Sales\Enums\DiscountType;
 use App\Modules\Sales\Enums\PaymentMethod;
 use App\Modules\Sales\Models\Customer;
 use Illuminate\Foundation\Http\FormRequest;
@@ -12,17 +13,12 @@ use Illuminate\Validation\Rule;
 
 class StoreSalesOrderRequest extends FormRequest
 {
-    /**
-     * Determine if the user is authorized to make this request.
-     */
     public function authorize(): bool
     {
         return true;
     }
 
     /**
-     * Get the validation rules that apply to the request.
-     *
      * @return array<string, mixed>
      */
     public function rules(): array
@@ -44,6 +40,9 @@ class StoreSalesOrderRequest extends FormRequest
                 Rule::exists(PriceList::class, 'id'),
             ],
             'payment_method' => ['required', Rule::enum(PaymentMethod::class)],
+            'order_mode' => ['nullable', 'string', Rule::in(['direct_sale', 'draft', 'confirmed'])],
+            'discount_type' => ['nullable', Rule::enum(DiscountType::class)],
+            'discount_value' => ['nullable', 'numeric', 'gte:0'],
             'notes' => ['nullable', 'string', 'max:500'],
             'items' => ['required', 'array', 'min:1'],
             'items.*.product_id' => [
@@ -53,6 +52,8 @@ class StoreSalesOrderRequest extends FormRequest
             ],
             'items.*.quantity' => ['required', 'numeric', 'gt:0'],
             'items.*.unit_price' => ['nullable', 'numeric', 'gte:0'],
+            'items.*.discount_percent' => ['nullable', 'numeric', 'min:0', 'max:100'],
+            'items.*.discount_amount' => ['nullable', 'numeric', 'gte:0'],
         ];
     }
 }

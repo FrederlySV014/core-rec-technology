@@ -2,12 +2,15 @@ import { Link, usePage } from '@inertiajs/react';
 import {
     Banknote,
     Building2,
+    FileCheck2,
+    Globe,
     KeyRound,
     LayoutGrid,
     Package,
     ScrollText,
     ShieldCheck,
     ShoppingCart,
+    Truck,
     UserCheck,
     UserCog,
     Users,
@@ -120,6 +123,17 @@ export function AppSidebar() {
         }
 
         if (
+            enabledModules.includes('purchases') &&
+            companyPerms.includes('purchases.orders.view')
+        ) {
+            companyNavItems.push({
+                title: 'Compras y Proveedores',
+                href: `/app/${currentCompany.slug}/purchases`,
+                icon: Truck,
+            });
+        }
+
+        if (
             enabledModules.includes('sales') &&
             companyPerms.includes('sales.orders.view')
         ) {
@@ -138,6 +152,28 @@ export function AppSidebar() {
                 title: 'Clientes Comerciales',
                 href: `/app/${currentCompany.slug}/customers`,
                 icon: UserCheck,
+            });
+        }
+
+        if (
+            enabledModules.includes('sunat_billing') &&
+            companyPerms.includes('billing.invoices.view')
+        ) {
+            companyNavItems.push({
+                title: 'Facturación SUNAT',
+                href: `/app/${currentCompany.slug}/billing`,
+                icon: FileCheck2,
+            });
+        }
+
+        if (
+            enabledModules.includes('storefront_api') &&
+            companyPerms.includes('storefront.api.manage')
+        ) {
+            companyNavItems.push({
+                title: 'API Tienda Virtual',
+                href: `/app/${currentCompany.slug}/integrations/storefront`,
+                icon: Globe,
             });
         }
 

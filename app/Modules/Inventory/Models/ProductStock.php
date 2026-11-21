@@ -95,4 +95,39 @@ class ProductStock extends TenantModel
     {
         return (float) $this->current_quantity <= 0;
     }
+
+    /**
+     * Determine if stock exceeds the configured maximum threshold.
+     */
+    public function isOverStock(): bool
+    {
+        if ($this->max_quantity === null) {
+            return false;
+        }
+
+        $max = (float) $this->max_quantity;
+        $current = (float) $this->current_quantity;
+
+        return $max > 0 && $current > $max;
+    }
+
+    /**
+     * Get the current alert severity level if any threshold is breached.
+     */
+    public function alertLevel(): ?string
+    {
+        if ($this->isOutOfStock()) {
+            return 'out_of_stock';
+        }
+
+        if ($this->isLowStock()) {
+            return 'low_stock';
+        }
+
+        if ($this->isOverStock()) {
+            return 'over_stock';
+        }
+
+        return null;
+    }
 }

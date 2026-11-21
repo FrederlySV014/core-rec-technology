@@ -21,10 +21,16 @@ use App\Modules\Catalog\Http\Controllers\ProductPresentationController;
 use App\Modules\Catalog\Http\Controllers\UnitOfMeasureController;
 use App\Modules\Companies\Http\Controllers\CompanyWorkspaceController;
 use App\Modules\Identity\Models\Membership;
+use App\Modules\Inventory\Http\Controllers\InventoryCountController;
 use App\Modules\Inventory\Http\Controllers\InventoryStockController;
 use App\Modules\Inventory\Http\Controllers\WarehouseController;
+use App\Modules\Purchases\Http\Controllers\PurchaseController;
+use App\Modules\Purchases\Http\Controllers\SupplierController;
 use App\Modules\Sales\Http\Controllers\CustomerController;
+use App\Modules\Sales\Http\Controllers\SalesNoteController;
 use App\Modules\Sales\Http\Controllers\SalesOrderController;
+use App\Modules\Storefront\Http\Controllers\StorefrontIntegrationController;
+use App\Modules\SunatBilling\Http\Controllers\ElectronicBillingController;
 use App\Modules\Tenancy\Models\TenantIdentity;
 use App\Modules\Tenancy\Services\TenantConnectionManager;
 use Illuminate\Support\Facades\Route;
@@ -294,7 +300,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
                     ->name('company.catalog.products.presentations.destroy');
             });
 
-            // Inventory & Stock Management (Fase 17)
+            // Inventory & Stock Management (Fases 17 y 20)
             Route::prefix('inventory')->group(function () {
                 Route::get('/', [InventoryStockController::class, 'index'])
                     ->middleware('company.can:inventory.stock.view,read_only')
@@ -304,9 +310,44 @@ Route::middleware(['auth', 'verified'])->group(function () {
                     ->middleware('company.can:inventory.stock.adjust,mutable')
                     ->name('company.inventory.adjust');
 
+                Route::post('transfer', [InventoryStockController::class, 'transfer'])
+                    ->middleware('company.can:inventory.stock.adjust,mutable')
+                    ->name('company.inventory.transfer');
+
+                Route::post('thresholds', [InventoryStockController::class, 'updateThresholds'])
+                    ->middleware('company.can:inventory.stock.adjust,mutable')
+                    ->name('company.inventory.thresholds');
+
                 Route::get('kardex/{product}', [InventoryStockController::class, 'kardex'])
                     ->middleware('company.can:inventory.stock.view,read_only')
                     ->name('company.inventory.kardex');
+
+                Route::get('consistency', [InventoryStockController::class, 'consistency'])
+                    ->middleware('company.can:inventory.stock.view,read_only')
+                    ->name('company.inventory.consistency');
+
+                // Physical Inventory Counts (Fase 20)
+                Route::prefix('counts')->group(function () {
+                    Route::post('/', [InventoryCountController::class, 'store'])
+                        ->middleware('company.can:inventory.stock.adjust,mutable')
+                        ->name('company.inventory.counts.store');
+
+                    Route::get('{count}', [InventoryCountController::class, 'show'])
+                        ->middleware('company.can:inventory.stock.view,read_only')
+                        ->name('company.inventory.counts.show');
+
+                    Route::put('{count}/items', [InventoryCountController::class, 'updateItems'])
+                        ->middleware('company.can:inventory.stock.adjust,mutable')
+                        ->name('company.inventory.counts.items.update');
+
+                    Route::post('{count}/complete', [InventoryCountController::class, 'complete'])
+                        ->middleware('company.can:inventory.stock.adjust,mutable')
+                        ->name('company.inventory.counts.complete');
+
+                    Route::post('{count}/cancel', [InventoryCountController::class, 'cancel'])
+                        ->middleware('company.can:inventory.stock.adjust,mutable')
+                        ->name('company.inventory.counts.cancel');
+                });
 
                 // Warehouses
                 Route::post('warehouses', [WarehouseController::class, 'store'])
@@ -328,6 +369,60 @@ Route::middleware(['auth', 'verified'])->group(function () {
                 Route::delete('warehouses/{warehouse}', [WarehouseController::class, 'destroy'])
                     ->middleware('company.can:inventory.warehouses.manage,mutable')
                     ->name('company.inventory.warehouses.destroy');
+            });
+
+            // Purchases & Suppliers (Fase 21)
+            Route::prefix('purchases')->group(function () {
+                Route::get('/', [PurchaseController::class, 'index'])
+                    ->middleware('company.can:purchases.orders.view,read_only')
+                    ->name('company.purchases.index');
+
+                // Suppliers
+                Route::post('suppliers', [SupplierController::class, 'store'])
+                    ->middleware('company.can:purchases.orders.manage,mutable')
+                    ->name('company.purchases.suppliers.store');
+
+                Route::put('suppliers/{supplier}', [SupplierController::class, 'update'])
+                    ->middleware('company.can:purchases.orders.manage,mutable')
+                    ->name('company.purchases.suppliers.update');
+
+                Route::patch('suppliers/{supplier}/status', [SupplierController::class, 'setStatus'])
+                    ->middleware('company.can:purchases.orders.manage,mutable')
+                    ->name('company.purchases.suppliers.status');
+
+                Route::delete('suppliers/{supplier}', [SupplierController::class, 'destroy'])
+                    ->middleware('company.can:purchases.orders.manage,mutable')
+                    ->name('company.purchases.suppliers.destroy');
+
+                // Purchase Quotes
+                Route::post('quotes', [PurchaseController::class, 'storeQuote'])
+                    ->middleware('company.can:purchases.orders.manage,mutable')
+                    ->name('company.purchases.quotes.store');
+
+                Route::post('quotes/{quote}/convert', [PurchaseController::class, 'convertQuote'])
+                    ->middleware('company.can:purchases.orders.manage,mutable')
+                    ->name('company.purchases.quotes.convert');
+
+                // Purchase Orders & Goods Receipts
+                Route::post('orders', [PurchaseController::class, 'storeOrder'])
+                    ->middleware('company.can:purchases.orders.manage,mutable')
+                    ->name('company.purchases.orders.store');
+
+                Route::get('orders/{order}', [PurchaseController::class, 'showOrder'])
+                    ->middleware('company.can:purchases.orders.view,read_only')
+                    ->name('company.purchases.orders.show');
+
+                Route::post('orders/{order}/approve', [PurchaseController::class, 'approveOrder'])
+                    ->middleware('company.can:purchases.orders.manage,mutable')
+                    ->name('company.purchases.orders.approve');
+
+                Route::post('orders/{order}/cancel', [PurchaseController::class, 'cancelOrder'])
+                    ->middleware('company.can:purchases.orders.manage,mutable')
+                    ->name('company.purchases.orders.cancel');
+
+                Route::post('orders/{order}/receipts', [PurchaseController::class, 'storeReceipt'])
+                    ->middleware('company.can:purchases.orders.manage,mutable')
+                    ->name('company.purchases.orders.receipts.store');
             });
 
             // Customers Directory (Fase 18)
@@ -353,7 +448,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
                     ->name('company.customers.destroy');
             });
 
-            // Sales Orders & POS (Fase 18)
+            // Sales Orders, Quotes & POS (Fases 18 y 22)
             Route::prefix('sales')->group(function () {
                 Route::get('/', [SalesOrderController::class, 'index'])
                     ->middleware('company.can:sales.orders.view,read_only')
@@ -363,9 +458,108 @@ Route::middleware(['auth', 'verified'])->group(function () {
                     ->middleware('company.can:sales.orders.create,mutable')
                     ->name('company.sales.store');
 
+                Route::post('quotes', [SalesOrderController::class, 'storeQuote'])
+                    ->middleware('company.can:sales.orders.create,mutable')
+                    ->name('company.sales.quotes.store');
+
+                Route::post('quotes/{quote}/convert', [SalesOrderController::class, 'convertQuote'])
+                    ->middleware('company.can:sales.orders.create,mutable')
+                    ->name('company.sales.quotes.convert');
+
+                // Sales Notes (Fase 23)
+                Route::post('notes', [SalesNoteController::class, 'store'])
+                    ->middleware('company.can:sales.orders.create,mutable')
+                    ->name('company.sales.notes.store');
+
+                Route::post('notes/{note}/cancel', [SalesNoteController::class, 'cancel'])
+                    ->middleware('company.can:sales.orders.cancel,mutable')
+                    ->name('company.sales.notes.cancel');
+
+                Route::post('{order}/confirm', [SalesOrderController::class, 'confirm'])
+                    ->middleware('company.can:sales.orders.create,mutable')
+                    ->name('company.sales.confirm');
+
+                Route::post('{order}/complete', [SalesOrderController::class, 'complete'])
+                    ->middleware('company.can:sales.orders.create,mutable')
+                    ->name('company.sales.complete');
+
+                Route::post('{order}/cancel', [SalesOrderController::class, 'cancel'])
+                    ->middleware('company.can:sales.orders.cancel,mutable')
+                    ->name('company.sales.cancel');
+
                 Route::get('{order}', [SalesOrderController::class, 'show'])
                     ->middleware('company.can:sales.orders.view,read_only')
                     ->name('company.sales.show');
+            });
+
+            // Electronic Billing SUNAT / PSE-OSE (Fase 23)
+            Route::prefix('billing')->group(function () {
+                Route::get('/', [ElectronicBillingController::class, 'index'])
+                    ->middleware('company.can:billing.invoices.view,read_only')
+                    ->name('company.billing.index');
+
+                Route::put('settings', [ElectronicBillingController::class, 'updateSettings'])
+                    ->middleware('company.can:billing.invoices.issue,mutable')
+                    ->name('company.billing.settings.update');
+
+                Route::post('series', [ElectronicBillingController::class, 'storeSeries'])
+                    ->middleware('company.can:billing.invoices.issue,mutable')
+                    ->name('company.billing.series.store');
+
+                Route::post('orders/{order}/issue', [ElectronicBillingController::class, 'issueFromOrder'])
+                    ->middleware('company.can:billing.invoices.issue,mutable')
+                    ->name('company.billing.orders.issue');
+
+                Route::post('notes/{note}/formalize', [ElectronicBillingController::class, 'formalizeNote'])
+                    ->middleware('company.can:billing.invoices.issue,mutable')
+                    ->name('company.billing.notes.formalize');
+
+                Route::get('documents/{document}/xml', [ElectronicBillingController::class, 'downloadXml'])
+                    ->middleware('company.can:billing.invoices.view,read_only')
+                    ->name('company.billing.documents.xml');
+
+                Route::get('documents/{document}/cdr', [ElectronicBillingController::class, 'downloadCdr'])
+                    ->middleware('company.can:billing.invoices.view,read_only')
+                    ->name('company.billing.documents.cdr');
+
+                Route::post('documents/{document}/query-status', [ElectronicBillingController::class, 'queryStatus'])
+                    ->middleware('company.can:billing.invoices.view,read_only')
+                    ->name('company.billing.documents.query-status');
+
+                Route::post('documents/{document}/retry', [ElectronicBillingController::class, 'retry'])
+                    ->middleware('company.can:billing.invoices.issue,mutable')
+                    ->name('company.billing.documents.retry');
+
+                Route::post('documents/{document}/credit-note', [ElectronicBillingController::class, 'issueCreditNote'])
+                    ->middleware('company.can:billing.invoices.cancel,mutable')
+                    ->name('company.billing.documents.credit-note');
+
+                Route::post('documents/{document}/debit-note', [ElectronicBillingController::class, 'issueDebitNote'])
+                    ->middleware('company.can:billing.invoices.issue,mutable')
+                    ->name('company.billing.documents.debit-note');
+
+                Route::post('documents/{document}/void', [ElectronicBillingController::class, 'void'])
+                    ->middleware('company.can:billing.invoices.cancel,mutable')
+                    ->name('company.billing.documents.void');
+            });
+
+            // Storefront API Credentials Management (Fase 25)
+            Route::prefix('integrations/storefront')->group(function () {
+                Route::get('/', [StorefrontIntegrationController::class, 'index'])
+                    ->middleware('company.can:storefront.api.manage,read_only')
+                    ->name('company.integrations.storefront.index');
+
+                Route::post('keys', [StorefrontIntegrationController::class, 'storeKey'])
+                    ->middleware('company.can:storefront.api.manage,mutable')
+                    ->name('company.integrations.storefront.keys.store');
+
+                Route::patch('keys/{key}/toggle', [StorefrontIntegrationController::class, 'toggleKey'])
+                    ->middleware('company.can:storefront.api.manage,mutable')
+                    ->name('company.integrations.storefront.keys.toggle');
+
+                Route::delete('keys/{key}', [StorefrontIntegrationController::class, 'destroyKey'])
+                    ->middleware('company.can:storefront.api.manage,mutable')
+                    ->name('company.integrations.storefront.keys.destroy');
             });
         });
 

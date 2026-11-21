@@ -50,6 +50,7 @@ class CentralRoleTemplateSeeder extends Seeder
                     'billing.invoices.view',
                     'billing.invoices.issue',
                     'billing.invoices.cancel',
+                    'storefront.api.manage',
                     'reports.sales.view',
                     'reports.inventory.view',
                 ],

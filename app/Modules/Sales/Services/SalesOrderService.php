@@ -3,29 +3,32 @@
 namespace App\Modules\Sales\Services;
 
 use App\Models\User;
-use App\Modules\Catalog\Enums\TaxClassification;
 use App\Modules\Catalog\Models\PriceList;
 use App\Modules\Catalog\Models\Product;
 use App\Modules\Inventory\Enums\StockMovementType;
 use App\Modules\Inventory\Models\Warehouse;
 use App\Modules\Inventory\Services\InventoryStockService;
+use App\Modules\Sales\Enums\DiscountType;
 use App\Modules\Sales\Enums\PaymentMethod;
 use App\Modules\Sales\Enums\SalesOrderStatus;
 use App\Modules\Sales\Models\Customer;
 use App\Modules\Sales\Models\SalesOrder;
+use App\Modules\Sales\Models\SalesOrderItem;
+use App\Modules\Sales\Models\SalesQuote;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 class SalesOrderService
 {
     public function __construct(
-        protected InventoryStockService $inventoryService
+        protected InventoryStockService $inventoryService,
+        protected SalesCalculationService $calculationService
     ) {}
 
     /**
-     * Create and finalize a sales order with atomic stock deduction and Kardex logging.
+     * Create a sales order (POS direct sale in Completed status, or Draft order without stock deduction).
      *
-     * @param  array<int, array{product_id: int, quantity: float, unit_price?: float|null}>  $itemsData
+     * @param  array<int, array{product_id: int, quantity: float, unit_price?: float|null, discount_percent?: float|null, discount_amount?: float|null}>  $itemsData
      *
      * @throws ValidationException
      */
@@ -36,11 +39,15 @@ class SalesOrderService
         ?PriceList $priceList = null,
         PaymentMethod $paymentMethod = PaymentMethod::Cash,
         ?User $actor = null,
-        ?string $notes = null
+        ?string $notes = null,
+        DiscountType $discountType = DiscountType::None,
+        float $discountValue = 0.0,
+        SalesOrderStatus $initialStatus = SalesOrderStatus::Completed,
+        ?SalesQuote $sourceQuote = null
     ): SalesOrder {
-        if (empty($itemsData)) {
+        if (! in_array($initialStatus, [SalesOrderStatus::Draft, SalesOrderStatus::Confirmed, SalesOrderStatus::Completed], true)) {
             throw ValidationException::withMessages([
-                'items' => 'La venta debe contener al menos un producto.',
+                'status' => 'Estado inicial inválido para crear un pedido o venta.',
             ]);
         }
 
@@ -51,124 +58,212 @@ class SalesOrderService
             $priceList,
             $paymentMethod,
             $actor,
-            $notes
+            $notes,
+            $discountType,
+            $discountValue,
+            $initialStatus,
+            $sourceQuote
         ) {
-            // Generate next sequential order number
-            $nextId = (int) (SalesOrder::max('id') ?? 0) + 1;
+            $calculated = $this->calculationService->calculate(
+                itemsData: $itemsData,
+                priceList: $priceList,
+                discountType: $discountType,
+                discountValue: $discountValue
+            );
+
+            $nextId = (int) (SalesOrder::query()->lockForUpdate()->max('id') ?? 0) + 1;
             $orderNumber = 'V-'.str_pad((string) $nextId, 6, '0', STR_PAD_LEFT);
 
-            // Pre-calculate line items
-            $preparedLines = [];
-            $orderSubtotal = 0.0;
-            $orderTax = 0.0;
-            $orderTotal = 0.0;
+            $shouldDeductStock = in_array($initialStatus, [SalesOrderStatus::Confirmed, SalesOrderStatus::Completed], true);
 
-            foreach ($itemsData as $idx => $line) {
-                $productId = (int) $line['product_id'];
-                $quantity = (float) $line['quantity'];
-
-                if ($quantity <= 0) {
-                    throw ValidationException::withMessages([
-                        "items.{$idx}.quantity" => 'La cantidad debe ser mayor a 0.',
-                    ]);
-                }
-
-                /** @var Product $product */
-                $product = Product::with('unitOfMeasure')->findOrFail($productId);
-
-                $unitPrice = isset($line['unit_price'])
-                    ? (float) $line['unit_price']
-                    : ($product->getEffectivePrice($priceList?->id, $quantity) ?? 0.0);
-
-                if ($unitPrice < 0) {
-                    throw ValidationException::withMessages([
-                        "items.{$idx}.unit_price" => 'El precio unitario no puede ser negativo.',
-                    ]);
-                }
-
-                $taxClassification = $product->tax_classification ?? TaxClassification::Taxable18;
-                $priceIncludesTax = (bool) $product->price_includes_tax;
-
-                if ($taxClassification === TaxClassification::Taxable18) {
-                    if ($priceIncludesTax) {
-                        $lineTotal = round($unitPrice * $quantity, 4);
-                        $lineSubtotal = round($lineTotal / 1.18, 4);
-                        $lineTax = round($lineTotal - $lineSubtotal, 4);
-                    } else {
-                        $lineSubtotal = round($unitPrice * $quantity, 4);
-                        $lineTax = round($lineSubtotal * 0.18, 4);
-                        $lineTotal = round($lineSubtotal + $lineTax, 4);
-                    }
-                } else {
-                    $lineSubtotal = round($unitPrice * $quantity, 4);
-                    $lineTax = 0.0;
-                    $lineTotal = $lineSubtotal;
-                }
-
-                $orderSubtotal += $lineSubtotal;
-                $orderTax += $lineTax;
-                $orderTotal += $lineTotal;
-
-                $preparedLines[] = [
-                    'product' => $product,
-                    'quantity' => $quantity,
-                    'unit_price' => $unitPrice,
-                    'subtotal' => $lineSubtotal,
-                    'tax_amount' => $lineTax,
-                    'total_amount' => $lineTotal,
-                ];
-            }
-
-            // Create Sales Order
             /** @var SalesOrder $order */
             $order = SalesOrder::create([
                 'order_number' => $orderNumber,
+                'sales_quote_id' => $sourceQuote?->id,
                 'customer_id' => $customer?->id,
                 'warehouse_id' => $warehouse->id,
                 'price_list_id' => $priceList?->id,
                 'currency_code' => $priceList ? $priceList->currency_code : 'PEN',
-                'subtotal' => round($orderSubtotal, 4),
-                'tax_amount' => round($orderTax, 4),
-                'total_amount' => round($orderTotal, 4),
+                'discount_type' => $calculated['discount_type'],
+                'discount_value' => $calculated['discount_value'],
+                'discount_amount' => $calculated['discount_amount'],
+                'subtotal' => $calculated['subtotal'],
+                'tax_amount' => $calculated['tax_amount'],
+                'total_amount' => $calculated['total_amount'],
                 'payment_method' => $paymentMethod,
-                'status' => SalesOrderStatus::Completed,
+                'status' => $initialStatus,
+                'stock_deducted' => $shouldDeductStock,
+                'confirmed_at' => $shouldDeductStock ? now() : null,
                 'notes' => $notes ? trim($notes) : null,
                 'user_id' => $actor?->id,
             ]);
 
-            // Create Line Items and Record Stock Movement
-            foreach ($preparedLines as $item) {
+            foreach ($calculated['lines'] as $item) {
                 /** @var Product $product */
                 $product = $item['product'];
-                $quantity = $item['quantity'];
 
                 $order->items()->create([
                     'product_id' => $product->id,
                     'unit_of_measure_id' => $product->unit_of_measure_id,
                     'product_sku' => $product->sku,
                     'product_name' => $product->name,
-                    'quantity' => $quantity,
+                    'tax_classification' => $item['tax_classification'],
+                    'quantity' => $item['quantity'],
                     'unit_price' => $item['unit_price'],
+                    'discount_percent' => $item['discount_percent'],
+                    'discount_amount' => $item['discount_amount'],
                     'subtotal' => $item['subtotal'],
                     'tax_amount' => $item['tax_amount'],
                     'total_amount' => $item['total_amount'],
                 ]);
-
-                // Record atomic Kardex deduction
-                $this->inventoryService->recordMovement(
-                    product: $product,
-                    warehouse: $warehouse,
-                    type: StockMovementType::Sale,
-                    quantity: $quantity,
-                    actor: $actor,
-                    unitCost: $product->cost_price !== null ? (float) $product->cost_price : null,
-                    notes: "Venta #{$order->order_number}".($customer ? " - {$customer->name}" : ''),
-                    referenceType: 'sales_order',
-                    referenceId: $order->id
-                );
             }
 
-            return $order->fresh(['customer', 'warehouse', 'priceList', 'items.product', 'items.unitOfMeasure']);
+            if ($shouldDeductStock) {
+                $this->deductOrderStock($order->load(['items.product', 'warehouse', 'customer']), $actor);
+            }
+
+            /** @var SalesOrder $fresh */
+            $fresh = $order->fresh(['customer', 'warehouse', 'priceList', 'items.product', 'items.unitOfMeasure']);
+
+            return $fresh;
         });
+    }
+
+    /**
+     * Confirm a Draft order, atomically validating and deducting stock.
+     *
+     * @throws ValidationException
+     */
+    public function confirmOrder(SalesOrder $order, ?User $actor = null): SalesOrder
+    {
+        return DB::connection($order->getConnectionName())->transaction(function () use ($order, $actor) {
+            /** @var SalesOrder $locked */
+            $locked = SalesOrder::with(['items.product', 'warehouse', 'customer'])
+                ->where('id', $order->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if ($locked->status !== SalesOrderStatus::Draft) {
+                throw ValidationException::withMessages([
+                    'status' => 'Solo se pueden confirmar pedidos en estado Borrador.',
+                ]);
+            }
+
+            if (! $locked->stock_deducted) {
+                $this->deductOrderStock($locked, $actor);
+            }
+
+            $locked->update([
+                'status' => SalesOrderStatus::Confirmed,
+                'stock_deducted' => true,
+                'confirmed_at' => now(),
+            ]);
+
+            return $locked->load(['customer', 'warehouse', 'priceList', 'items.unitOfMeasure']);
+        });
+    }
+
+    /**
+     * Complete a Draft or Confirmed order, deducting stock ONLY if not already deducted.
+     *
+     * @throws ValidationException
+     */
+    public function completeOrder(SalesOrder $order, ?User $actor = null): SalesOrder
+    {
+        return DB::connection($order->getConnectionName())->transaction(function () use ($order, $actor) {
+            /** @var SalesOrder $locked */
+            $locked = SalesOrder::with(['items.product', 'warehouse', 'customer'])
+                ->where('id', $order->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if (! in_array($locked->status, [SalesOrderStatus::Draft, SalesOrderStatus::Confirmed], true)) {
+                throw ValidationException::withMessages([
+                    'status' => 'Solo se pueden completar pedidos en estado Borrador o Confirmado.',
+                ]);
+            }
+
+            if (! $locked->stock_deducted) {
+                $this->deductOrderStock($locked, $actor);
+            }
+
+            $locked->update([
+                'status' => SalesOrderStatus::Completed,
+                'stock_deducted' => true,
+                'confirmed_at' => $locked->confirmed_at ?? now(),
+            ]);
+
+            return $locked->load(['customer', 'warehouse', 'priceList', 'items.unitOfMeasure']);
+        });
+    }
+
+    /**
+     * Cancel an order/sale; if stock was previously deducted, atomically revert stock via ReturnIn.
+     *
+     * @throws ValidationException
+     */
+    public function cancelOrder(SalesOrder $order, ?User $actor = null, ?string $reason = null): SalesOrder
+    {
+        return DB::connection($order->getConnectionName())->transaction(function () use ($order, $actor, $reason) {
+            /** @var SalesOrder $locked */
+            $locked = SalesOrder::with(['items.product', 'warehouse', 'customer'])
+                ->where('id', $order->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if ($locked->status === SalesOrderStatus::Cancelled) {
+                throw ValidationException::withMessages([
+                    'status' => 'La venta o pedido ya se encuentra anulado.',
+                ]);
+            }
+
+            if ($locked->stock_deducted) {
+                foreach ($locked->items as $item) {
+                    /** @var SalesOrderItem $item */
+                    $this->inventoryService->recordMovement(
+                        product: $item->product,
+                        warehouse: $locked->warehouse,
+                        type: StockMovementType::ReturnIn,
+                        quantity: (float) $item->quantity,
+                        actor: $actor,
+                        unitCost: $item->product->cost_price !== null ? (float) $item->product->cost_price : null,
+                        notes: trim("Reversión por anulación de {$locked->order_number}".($reason ? " — {$reason}" : '')),
+                        referenceType: 'sales_order_cancellation',
+                        referenceId: $locked->id
+                    );
+                }
+            }
+
+            $locked->update([
+                'status' => SalesOrderStatus::Cancelled,
+                'stock_deducted' => false,
+                'cancelled_at' => now(),
+                'cancelled_by' => $actor?->id,
+                'cancellation_reason' => $reason ? trim($reason) : null,
+            ]);
+
+            return $locked->load(['customer', 'warehouse', 'priceList', 'items.unitOfMeasure']);
+        });
+    }
+
+    /**
+     * Record atomic Kardex deduction for all items in a sales order.
+     */
+    protected function deductOrderStock(SalesOrder $order, ?User $actor): void
+    {
+        foreach ($order->items as $item) {
+            /** @var SalesOrderItem $item */
+            $this->inventoryService->recordMovement(
+                product: $item->product,
+                warehouse: $order->warehouse,
+                type: StockMovementType::Sale,
+                quantity: (float) $item->quantity,
+                actor: $actor,
+                unitCost: $item->product->cost_price !== null ? (float) $item->product->cost_price : null,
+                notes: "Venta #{$order->order_number}".($order->customer ? " - {$order->customer->name}" : ''),
+                referenceType: 'sales_order',
+                referenceId: $order->id
+            );
+        }
     }
 }

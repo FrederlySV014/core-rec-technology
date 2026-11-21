@@ -11,6 +11,10 @@ enum StockMovementType: string
     case TransferOut = 'transfer_out';
     case AdjustmentIn = 'adjustment_in';
     case AdjustmentOut = 'adjustment_out';
+    case ReturnIn = 'return_in';
+    case ReturnOut = 'return_out';
+    case CountIn = 'count_in';
+    case CountOut = 'count_out';
 
     /**
      * Determine if this movement adds stock to the warehouse.
@@ -22,6 +26,8 @@ enum StockMovementType: string
             self::Purchase,
             self::TransferIn,
             self::AdjustmentIn,
+            self::ReturnIn,
+            self::CountIn,
         ], true);
     }
 
@@ -34,6 +40,8 @@ enum StockMovementType: string
             self::Sale,
             self::TransferOut,
             self::AdjustmentOut,
+            self::ReturnOut,
+            self::CountOut,
         ], true);
     }
 
@@ -50,6 +58,10 @@ enum StockMovementType: string
             self::TransferOut => 'Salida por Transferencia',
             self::AdjustmentIn => 'Ajuste Positivo (Sobrante)',
             self::AdjustmentOut => 'Ajuste Negativo (Merma/Faltante)',
+            self::ReturnIn => 'Devolución de Cliente (+)',
+            self::ReturnOut => 'Devolución a Proveedor (-)',
+            self::CountIn => 'Conteo Físico (Sobrante +)',
+            self::CountOut => 'Conteo Físico (Faltante -)',
         };
     }
 }

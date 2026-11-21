@@ -1,7 +1,30 @@
 import { Head, router, useForm } from '@inertiajs/react';
-import { Button } from '@/components/ui/button';
+import {
+    AlertTriangle,
+    ArrowLeft,
+    ArrowLeftRight,
+    BellRing,
+    Boxes,
+    Building2,
+    CheckCircle2,
+    ClipboardCheck,
+    Coins,
+    Edit3,
+    History,
+    RefreshCw,
+    Search,
+    ShieldCheck,
+    SlidersHorizontal,
+    Trash2,
+    Warehouse as WarehouseIcon,
+    XCircle,
+} from 'lucide-react';
+import { type FormEventHandler, useMemo, useState } from 'react';
+import InputError from '@/components/input-error';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Checkbox } from '@/components/ui/checkbox';
 import {
     Dialog,
     DialogContent,
@@ -12,25 +35,6 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Checkbox } from '@/components/ui/checkbox';
-import InputError from '@/components/input-error';
-import {
-    Boxes,
-    Warehouse as WarehouseIcon,
-    AlertTriangle,
-    Coins,
-    Search,
-    Building2,
-    ArrowLeft,
-    History,
-    SlidersHorizontal,
-    CheckCircle2,
-    XCircle,
-    RefreshCw,
-    Edit3,
-    Trash2,
-} from 'lucide-react';
-import { useState, useMemo, type FormEventHandler } from 'react';
 
 interface WarehouseItem {
     id: number;
@@ -52,6 +56,8 @@ interface StockBreakdown {
     max_quantity: number | null;
     is_low_stock: boolean;
     is_out_of_stock: boolean;
+    is_over_stock: boolean;
+    alert_level: 'out_of_stock' | 'low_stock' | 'over_stock' | null;
 }
 
 interface StockItem {
@@ -64,8 +70,74 @@ interface StockItem {
     unit_of_measure: { id: number; code: string; name: string };
     total_stock: number;
     has_low_stock: boolean;
+    has_over_stock: boolean;
     is_out_of_stock: boolean;
     stocks: StockBreakdown[];
+}
+
+interface StockAlertItem {
+    id: number;
+    alert_level: 'out_of_stock' | 'low_stock' | 'over_stock';
+    product_id: number;
+    product_sku: string;
+    product_name: string;
+    unit_code: string;
+    warehouse_id: number;
+    warehouse_name: string;
+    warehouse_code: string;
+    current_quantity: number;
+    min_quantity: number;
+    max_quantity: number | null;
+}
+
+interface CountSummary {
+    id: number;
+    count_number: string;
+    warehouse: { id: number; name: string; code: string };
+    status: 'in_progress' | 'completed' | 'cancelled';
+    status_label: string;
+    items_count: number;
+    notes: string | null;
+    completed_at: string | null;
+    created_at: string;
+}
+
+interface CountDetailItem {
+    id: number;
+    product_id: number;
+    product_sku: string;
+    product_name: string;
+    unit_code: string;
+    system_quantity: number;
+    counted_quantity: number | null;
+    difference: number | null;
+    notes: string | null;
+}
+
+interface CountDetail {
+    id: number;
+    count_number: string;
+    warehouse: { id: number; name: string; code: string };
+    status: 'in_progress' | 'completed' | 'cancelled';
+    status_label: string;
+    notes: string | null;
+    completed_at: string | null;
+    created_at: string;
+    items: CountDetailItem[];
+}
+
+interface ConsistencyReport {
+    is_consistent: boolean;
+    checked_pairs: number;
+    checked_movements: number;
+    discrepancies: Array<{
+        product_id: number;
+        warehouse_id: number;
+        issue: string;
+        expected_quantity: number;
+        recorded_quantity: number;
+        movement_id: number | null;
+    }>;
 }
 
 interface KardexMovement {
@@ -78,6 +150,8 @@ interface KardexMovement {
     previous_quantity: number;
     new_quantity: number;
     unit_cost: number | null;
+    reference_type: string | null;
+    reference_id: number | null;
     notes: string | null;
     user: { id: number; name: string; email: string } | null;
     created_at: string;
@@ -91,6 +165,8 @@ interface InventoryProps {
     };
     warehouses: WarehouseItem[];
     stock_items: StockItem[];
+    alerts: StockAlertItem[];
+    counts: CountSummary[];
     filters: {
         search: string;
         warehouse_id: string | null;
@@ -100,7 +176,9 @@ interface InventoryProps {
         total_quantity: number;
         total_warehouses: number;
         low_stock_count: number;
+        over_stock_count: number;
         out_of_stock_count: number;
+        active_counts_count: number;
         inventory_valuation: number;
     };
     permissions: {
@@ -114,14 +192,16 @@ export default function InventoryIndex({
     company,
     warehouses,
     stock_items,
+    alerts,
+    counts,
     filters,
     stats,
     permissions,
     is_read_only = false,
 }: InventoryProps) {
-    const [activeTab, setActiveTab] = useState<'stocks' | 'warehouses'>(
-        'stocks',
-    );
+    const [activeTab, setActiveTab] = useState<
+        'stocks' | 'alerts' | 'counts' | 'warehouses'
+    >('stocks');
     const [searchQuery, setSearchQuery] = useState(filters.search || '');
     const [warehouseFilter, setWarehouseFilter] = useState<string>(
         filters.warehouse_id ? String(filters.warehouse_id) : 'all',
@@ -132,9 +212,27 @@ export default function InventoryIndex({
 
     // Modals
     const [adjustModalOpen, setAdjustModalOpen] = useState(false);
+    const [transferModalOpen, setTransferModalOpen] = useState(false);
+    const [thresholdsModalOpen, setThresholdsModalOpen] = useState(false);
     const [warehouseModalOpen, setWarehouseModalOpen] = useState(false);
     const [editingWarehouse, setEditingWarehouse] =
         useState<WarehouseItem | null>(null);
+    const [newCountModalOpen, setNewCountModalOpen] = useState(false);
+
+    // Count detail modal
+    const [countDetailOpen, setCountDetailOpen] = useState(false);
+    const [activeCount, setActiveCount] = useState<CountDetail | null>(null);
+    const [countInputs, setCountInputs] = useState<
+        Record<number, { quantity: string; notes: string }>
+    >({});
+    const [countLoading, setCountLoading] = useState(false);
+    const [countSaving, setCountSaving] = useState(false);
+
+    // Consistency state
+    const [consistencyModalOpen, setConsistencyModalOpen] = useState(false);
+    const [consistencyLoading, setConsistencyLoading] = useState(false);
+    const [consistencyReport, setConsistencyReport] =
+        useState<ConsistencyReport | null>(null);
 
     // Kardex modal
     const [kardexModalOpen, setKardexModalOpen] = useState(false);
@@ -143,15 +241,39 @@ export default function InventoryIndex({
     const [kardexMovements, setKardexMovements] = useState<KardexMovement[]>(
         [],
     );
+    const [kardexConsistency, setKardexConsistency] =
+        useState<ConsistencyReport | null>(null);
+    const [kardexWarehouseFilter, setKardexWarehouseFilter] = useState('all');
+    const [kardexTypeFilter, setKardexTypeFilter] = useState('all');
     const [kardexLoading, setKardexLoading] = useState(false);
 
     // Forms
     const adjustForm = useForm({
         product_id: '',
         warehouse_id: '',
-        movement_type: 'adjustment_in',
+        type: 'adjustment_in',
         quantity: '1',
         unit_cost: '',
+        notes: '',
+    });
+
+    const transferForm = useForm({
+        product_id: '',
+        source_warehouse_id: '',
+        destination_warehouse_id: '',
+        quantity: '1',
+        notes: '',
+    });
+
+    const thresholdsForm = useForm({
+        product_id: '',
+        warehouse_id: '',
+        min_quantity: '0',
+        max_quantity: '',
+    });
+
+    const newCountForm = useForm({
+        warehouse_id: '',
         notes: '',
     });
 
@@ -163,7 +285,11 @@ export default function InventoryIndex({
         is_active: true,
     });
 
-    // Filtering client-side or server navigation
+    const activeWarehouses = useMemo(
+        () => warehouses.filter((w) => w.is_active),
+        [warehouses],
+    );
+
     const applyFilters = (
         newSearch?: string,
         newWh?: string,
@@ -185,7 +311,6 @@ export default function InventoryIndex({
         });
     };
 
-    // Filtered Stock Items
     const filteredStockItems = useMemo(() => {
         return stock_items.filter((item) => {
             const matchesSearch =
@@ -201,30 +326,28 @@ export default function InventoryIndex({
 
             if (warehouseFilter !== 'all') {
                 const wId = Number(warehouseFilter);
-                const hasStockInWh = item.stocks.some(
-                    (s) => s.warehouse_id === wId,
-                );
-                if (!hasStockInWh) return false;
+                if (!item.stocks.some((s) => s.warehouse_id === wId)) {
+                    return false;
+                }
             }
 
-            if (statusFilter === 'low_stock') {
-                return item.has_low_stock;
-            } else if (statusFilter === 'out_of_stock') {
-                return item.is_out_of_stock;
-            } else if (statusFilter === 'in_stock') {
-                return !item.is_out_of_stock;
-            }
+            if (statusFilter === 'low_stock') return item.has_low_stock;
+            if (statusFilter === 'out_of_stock') return item.is_out_of_stock;
+            if (statusFilter === 'over_stock') return item.has_over_stock;
+            if (statusFilter === 'in_stock') return !item.is_out_of_stock;
 
             return true;
         });
     }, [stock_items, searchQuery, warehouseFilter, statusFilter]);
 
-    // Handlers: Adjust Stock
+    // Handlers: Adjust Stock & Returns
     const openAdjustStockModal = (
         product?: StockItem,
         defaultWhId?: number,
+        defaultType = 'adjustment_in',
     ) => {
-        const primaryWh = warehouses.find((w) => w.is_default) || warehouses[0];
+        const primaryWh =
+            activeWarehouses.find((w) => w.is_default) || activeWarehouses[0];
         adjustForm.setData({
             product_id: product
                 ? String(product.id)
@@ -236,7 +359,7 @@ export default function InventoryIndex({
                 : primaryWh
                   ? String(primaryWh.id)
                   : '',
-            movement_type: 'adjustment_in',
+            type: defaultType,
             quantity: '1',
             unit_cost: product?.cost_price ? String(product.cost_price) : '',
             notes: '',
@@ -249,20 +372,88 @@ export default function InventoryIndex({
         e.preventDefault();
         adjustForm.post(`/app/${company.slug}/inventory/adjust`, {
             preserveScroll: true,
-            onSuccess: () => {
-                setAdjustModalOpen(false);
-            },
+            onSuccess: () => setAdjustModalOpen(false),
+        });
+    };
+
+    // Handlers: Transfer
+    const openTransferModal = (product?: StockItem) => {
+        const sourceWh =
+            activeWarehouses.find((w) => w.is_default) || activeWarehouses[0];
+        const destWh =
+            activeWarehouses.find((w) => w.id !== sourceWh?.id) ||
+            activeWarehouses[0];
+        transferForm.setData({
+            product_id: product
+                ? String(product.id)
+                : stock_items[0]
+                  ? String(stock_items[0].id)
+                  : '',
+            source_warehouse_id: sourceWh ? String(sourceWh.id) : '',
+            destination_warehouse_id: destWh ? String(destWh.id) : '',
+            quantity: '1',
+            notes: '',
+        });
+        transferForm.clearErrors();
+        setTransferModalOpen(true);
+    };
+
+    const submitTransfer: FormEventHandler = (e) => {
+        e.preventDefault();
+        transferForm.post(`/app/${company.slug}/inventory/transfer`, {
+            preserveScroll: true,
+            onSuccess: () => setTransferModalOpen(false),
+        });
+    };
+
+    // Handlers: Thresholds
+    const openThresholdsModal = (product: StockItem, warehouseId?: number) => {
+        const primaryWh =
+            warehouses.find((w) => w.id === warehouseId) ||
+            warehouses.find((w) => w.is_default) ||
+            warehouses[0];
+        const existingStock = product.stocks.find(
+            (s) => s.warehouse_id === primaryWh?.id,
+        );
+
+        thresholdsForm.setData({
+            product_id: String(product.id),
+            warehouse_id: primaryWh ? String(primaryWh.id) : '',
+            min_quantity: existingStock
+                ? String(existingStock.min_quantity)
+                : '0',
+            max_quantity:
+                existingStock && existingStock.max_quantity !== null
+                    ? String(existingStock.max_quantity)
+                    : '',
+        });
+        thresholdsForm.clearErrors();
+        setThresholdsModalOpen(true);
+    };
+
+    const submitThresholds: FormEventHandler = (e) => {
+        e.preventDefault();
+        thresholdsForm.post(`/app/${company.slug}/inventory/thresholds`, {
+            preserveScroll: true,
+            onSuccess: () => setThresholdsModalOpen(false),
         });
     };
 
     // Handlers: Kardex
-    const openKardex = async (item: StockItem) => {
-        setSelectedProductKardex(item);
-        setKardexModalOpen(true);
+    const fetchKardex = async (
+        productId: number,
+        whFilter = 'all',
+        typeFilter = 'all',
+    ) => {
         setKardexLoading(true);
         try {
+            const params = new URLSearchParams();
+            if (whFilter !== 'all') params.set('warehouse_id', whFilter);
+            if (typeFilter !== 'all') params.set('type', typeFilter);
+
+            const query = params.toString() ? `?${params.toString()}` : '';
             const response = await fetch(
-                `/app/${company.slug}/inventory/kardex/${item.id}`,
+                `/app/${company.slug}/inventory/kardex/${productId}${query}`,
                 {
                     headers: {
                         Accept: 'application/json',
@@ -272,11 +463,162 @@ export default function InventoryIndex({
             );
             const data = await response.json();
             setKardexMovements(data.movements || []);
+            setKardexConsistency(data.consistency || null);
         } catch (err) {
             console.error('Error fetching Kardex:', err);
             setKardexMovements([]);
+            setKardexConsistency(null);
         } finally {
             setKardexLoading(false);
+        }
+    };
+
+    const openKardex = (item: StockItem) => {
+        setSelectedProductKardex(item);
+        setKardexWarehouseFilter('all');
+        setKardexTypeFilter('all');
+        setKardexModalOpen(true);
+        void fetchKardex(item.id, 'all', 'all');
+    };
+
+    // Handlers: Consistency Check
+    const runConsistencyCheck = async () => {
+        setConsistencyModalOpen(true);
+        setConsistencyLoading(true);
+        try {
+            const response = await fetch(
+                `/app/${company.slug}/inventory/consistency`,
+                {
+                    headers: {
+                        Accept: 'application/json',
+                        'X-Requested-With': 'XMLHttpRequest',
+                    },
+                },
+            );
+            const data = await response.json();
+            setConsistencyReport(data.consistency || null);
+        } catch (err) {
+            console.error('Error verifying consistency:', err);
+            setConsistencyReport(null);
+        } finally {
+            setConsistencyLoading(false);
+        }
+    };
+
+    // Handlers: Physical Counts
+    const openNewCountModal = () => {
+        const primaryWh =
+            activeWarehouses.find((w) => w.is_default) || activeWarehouses[0];
+        newCountForm.setData({
+            warehouse_id: primaryWh ? String(primaryWh.id) : '',
+            notes: '',
+        });
+        newCountForm.clearErrors();
+        setNewCountModalOpen(true);
+    };
+
+    const submitNewCount: FormEventHandler = (e) => {
+        e.preventDefault();
+        newCountForm.post(`/app/${company.slug}/inventory/counts`, {
+            preserveScroll: true,
+            onSuccess: () => {
+                setNewCountModalOpen(false);
+                setActiveTab('counts');
+            },
+        });
+    };
+
+    const openCountDetail = async (countId: number) => {
+        setCountDetailOpen(true);
+        setCountLoading(true);
+        try {
+            const response = await fetch(
+                `/app/${company.slug}/inventory/counts/${countId}`,
+                {
+                    headers: {
+                        Accept: 'application/json',
+                        'X-Requested-With': 'XMLHttpRequest',
+                    },
+                },
+            );
+            const data = await response.json();
+            const detail: CountDetail = data.count;
+            setActiveCount(detail);
+
+            const initialInputs: Record<
+                number,
+                { quantity: string; notes: string }
+            > = {};
+            for (const item of detail.items) {
+                initialInputs[item.product_id] = {
+                    quantity:
+                        item.counted_quantity !== null
+                            ? String(item.counted_quantity)
+                            : String(item.system_quantity),
+                    notes: item.notes || '',
+                };
+            }
+            setCountInputs(initialInputs);
+        } catch (err) {
+            console.error('Error loading count detail:', err);
+            setActiveCount(null);
+        } finally {
+            setCountLoading(false);
+        }
+    };
+
+    const saveCountItems = (thenComplete = false) => {
+        if (!activeCount) return;
+        setCountSaving(true);
+
+        const itemsPayload = activeCount.items.map((item) => ({
+            product_id: item.product_id,
+            counted_quantity: Number(
+                countInputs[item.product_id]?.quantity ?? item.system_quantity,
+            ),
+            notes: countInputs[item.product_id]?.notes || null,
+        }));
+
+        router.put(
+            `/app/${company.slug}/inventory/counts/${activeCount.id}/items`,
+            { items: itemsPayload },
+            {
+                preserveScroll: true,
+                onSuccess: () => {
+                    if (thenComplete) {
+                        router.post(
+                            `/app/${company.slug}/inventory/counts/${activeCount.id}/complete`,
+                            {},
+                            {
+                                preserveScroll: true,
+                                onSuccess: () => {
+                                    setCountDetailOpen(false);
+                                    setCountSaving(false);
+                                },
+                                onError: () => setCountSaving(false),
+                            },
+                        );
+                    } else {
+                        void openCountDetail(activeCount.id);
+                        setCountSaving(false);
+                    }
+                },
+                onError: () => setCountSaving(false),
+            },
+        );
+    };
+
+    const cancelCount = (count: CountSummary) => {
+        if (
+            confirm(
+                `¿Anular el conteo físico ${count.count_number}? No se generarán movimientos de stock.`,
+            )
+        ) {
+            router.post(
+                `/app/${company.slug}/inventory/counts/${count.id}/cancel`,
+                {},
+                { preserveScroll: true },
+            );
         }
     };
 
@@ -374,14 +716,28 @@ export default function InventoryIndex({
                     </Badge>
                 );
             case 'adjustment_in':
+            case 'count_in':
                 return (
                     <Badge className="border-green-200 bg-green-600/15 text-green-700 hover:bg-green-600/25 dark:text-green-300">
                         {label}
                     </Badge>
                 );
             case 'adjustment_out':
+            case 'count_out':
                 return (
                     <Badge className="border-amber-200 bg-amber-600/15 text-amber-700 hover:bg-amber-600/25 dark:text-amber-300">
+                        {label}
+                    </Badge>
+                );
+            case 'return_in':
+                return (
+                    <Badge className="border-teal-200 bg-teal-600/15 text-teal-700 hover:bg-teal-600/25 dark:text-teal-300">
+                        {label}
+                    </Badge>
+                );
+            case 'return_out':
+                return (
+                    <Badge className="border-rose-200 bg-rose-600/15 text-rose-700 hover:bg-rose-600/25 dark:text-rose-300">
                         {label}
                     </Badge>
                 );
@@ -440,7 +796,16 @@ export default function InventoryIndex({
                         </div>
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                            variant="outline"
+                            onClick={runConsistencyCheck}
+                            className="gap-1.5"
+                            title="Auditar consistencia matemática entre Kardex y saldos"
+                        >
+                            <ShieldCheck className="h-4 w-4 text-emerald-600" />
+                            Consistencia
+                        </Button>
                         {permissions.can_manage_warehouses && !is_read_only && (
                             <Button
                                 variant="outline"
@@ -451,13 +816,35 @@ export default function InventoryIndex({
                                 Nuevo Almacén
                             </Button>
                         )}
+                        {permissions.can_adjust_stock &&
+                            !is_read_only &&
+                            activeWarehouses.length >= 2 && (
+                                <Button
+                                    variant="outline"
+                                    onClick={() => openTransferModal()}
+                                    className="gap-1.5"
+                                >
+                                    <ArrowLeftRight className="h-4 w-4" />
+                                    Transferir
+                                </Button>
+                            )}
+                        {permissions.can_adjust_stock && !is_read_only && (
+                            <Button
+                                variant="outline"
+                                onClick={openNewCountModal}
+                                className="gap-1.5"
+                            >
+                                <ClipboardCheck className="h-4 w-4" />
+                                Conteo Físico
+                            </Button>
+                        )}
                         {permissions.can_adjust_stock && !is_read_only && (
                             <Button
                                 onClick={() => openAdjustStockModal()}
                                 className="gap-1.5"
                             >
                                 <SlidersHorizontal className="h-4 w-4" />
-                                Ajustar Stock
+                                Ajustar / Devolver
                             </Button>
                         )}
                     </div>
@@ -480,7 +867,37 @@ export default function InventoryIndex({
                                 })}
                             </div>
                             <p className="mt-1 text-xs text-muted-foreground">
-                                Unidades físicas en todos los almacenes
+                                En {stats.total_warehouses} sedes operativas
+                                activas
+                            </p>
+                        </CardContent>
+                    </Card>
+
+                    <Card
+                        className={
+                            alerts.length > 0
+                                ? 'border-amber-400/50 bg-amber-50/10'
+                                : ''
+                        }
+                    >
+                        <CardHeader className="flex flex-row items-center justify-between pb-2">
+                            <CardTitle className="text-sm font-medium text-muted-foreground">
+                                Alertas de Stock
+                            </CardTitle>
+                            <AlertTriangle
+                                className={`h-4 w-4 ${alerts.length > 0 ? 'text-amber-500' : 'text-muted-foreground'}`}
+                            />
+                        </CardHeader>
+                        <CardContent>
+                            <div
+                                className={`text-2xl font-bold ${alerts.length > 0 ? 'text-amber-600 dark:text-amber-400' : ''}`}
+                            >
+                                {alerts.length}
+                            </div>
+                            <p className="mt-1 text-xs text-muted-foreground">
+                                {stats.out_of_stock_count} agotados •{' '}
+                                {stats.low_stock_count} stock bajo •{' '}
+                                {stats.over_stock_count} sobrestock
                             </p>
                         </CardContent>
                     </Card>
@@ -488,45 +905,17 @@ export default function InventoryIndex({
                     <Card>
                         <CardHeader className="flex flex-row items-center justify-between pb-2">
                             <CardTitle className="text-sm font-medium text-muted-foreground">
-                                Sedes y Almacenes
+                                Conteos Físicos
                             </CardTitle>
-                            <WarehouseIcon className="h-4 w-4 text-blue-500" />
+                            <ClipboardCheck className="h-4 w-4 text-blue-500" />
                         </CardHeader>
                         <CardContent>
                             <div className="text-2xl font-bold">
-                                {stats.total_warehouses}
+                                {stats.active_counts_count}
                             </div>
                             <p className="mt-1 text-xs text-muted-foreground">
-                                Ubicaciones operativas activas
-                            </p>
-                        </CardContent>
-                    </Card>
-
-                    <Card
-                        className={
-                            stats.low_stock_count > 0
-                                ? 'border-amber-400/50 bg-amber-50/10'
-                                : ''
-                        }
-                    >
-                        <CardHeader className="flex flex-row items-center justify-between pb-2">
-                            <CardTitle className="text-sm font-medium text-muted-foreground">
-                                Alertas de Stock Bajo
-                            </CardTitle>
-                            <AlertTriangle
-                                className={`h-4 w-4 ${stats.low_stock_count > 0 ? 'text-amber-500' : 'text-muted-foreground'}`}
-                            />
-                        </CardHeader>
-                        <CardContent>
-                            <div
-                                className={`text-2xl font-bold ${stats.low_stock_count > 0 ? 'text-amber-600 dark:text-amber-400' : ''}`}
-                            >
-                                {stats.low_stock_count}
-                            </div>
-                            <p className="mt-1 text-xs text-muted-foreground">
-                                {stats.out_of_stock_count > 0
-                                    ? `${stats.out_of_stock_count} productos agotados`
-                                    : 'Por debajo del stock mínimo configurado'}
+                                En progreso ({counts.length} registrados en
+                                total)
                             </p>
                         </CardContent>
                     </Card>
@@ -557,7 +946,7 @@ export default function InventoryIndex({
                 </div>
 
                 {/* Tabs Navigation */}
-                <div className="flex border-b">
+                <div className="flex flex-wrap border-b">
                     <button
                         type="button"
                         onClick={() => setActiveTab('stocks')}
@@ -572,6 +961,30 @@ export default function InventoryIndex({
                     </button>
                     <button
                         type="button"
+                        onClick={() => setActiveTab('alerts')}
+                        className={`flex items-center gap-2 border-b-2 px-4 py-2.5 text-sm font-medium transition-colors ${
+                            activeTab === 'alerts'
+                                ? 'border-primary text-primary'
+                                : 'border-transparent text-muted-foreground hover:text-foreground'
+                        }`}
+                    >
+                        <BellRing className="h-4 w-4" />
+                        Alertas de Stock ({alerts.length})
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => setActiveTab('counts')}
+                        className={`flex items-center gap-2 border-b-2 px-4 py-2.5 text-sm font-medium transition-colors ${
+                            activeTab === 'counts'
+                                ? 'border-primary text-primary'
+                                : 'border-transparent text-muted-foreground hover:text-foreground'
+                        }`}
+                    >
+                        <ClipboardCheck className="h-4 w-4" />
+                        Conteos Físicos ({counts.length})
+                    </button>
+                    <button
+                        type="button"
                         onClick={() => setActiveTab('warehouses')}
                         className={`flex items-center gap-2 border-b-2 px-4 py-2.5 text-sm font-medium transition-colors ${
                             activeTab === 'warehouses'
@@ -580,14 +993,13 @@ export default function InventoryIndex({
                         }`}
                     >
                         <WarehouseIcon className="h-4 w-4" />
-                        Almacenes y Sedes Físicas ({warehouses.length})
+                        Almacenes y Sedes ({warehouses.length})
                     </button>
                 </div>
 
                 {/* Tab: Existencias por Sede */}
                 {activeTab === 'stocks' && (
                     <div className="space-y-4">
-                        {/* Filters Bar */}
                         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                             <div className="relative max-w-sm flex-1">
                                 <Search className="absolute top-2.5 left-2.5 h-4 w-4 text-muted-foreground" />
@@ -649,6 +1061,9 @@ export default function InventoryIndex({
                                     <option value="low_stock">
                                         Stock Bajo Alerta
                                     </option>
+                                    <option value="over_stock">
+                                        Sobrestock
+                                    </option>
                                     <option value="out_of_stock">
                                         Agotado (0 existencias)
                                     </option>
@@ -674,7 +1089,6 @@ export default function InventoryIndex({
                             </div>
                         </div>
 
-                        {/* Stocks Table */}
                         <div className="rounded-md border bg-card">
                             <div className="overflow-x-auto">
                                 <table className="w-full text-left text-sm">
@@ -753,6 +1167,10 @@ export default function InventoryIndex({
                                                                 <span className="inline-flex items-center text-[11px] font-medium text-amber-600 dark:text-amber-400">
                                                                     Stock Bajo
                                                                 </span>
+                                                            ) : item.has_over_stock ? (
+                                                                <span className="inline-flex items-center text-[11px] font-medium text-blue-600 dark:text-blue-400">
+                                                                    Sobrestock
+                                                                </span>
                                                             ) : (
                                                                 <span className="inline-flex items-center text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
                                                                     Disponible
@@ -763,69 +1181,55 @@ export default function InventoryIndex({
                                                     <td className="px-4 py-3">
                                                         <div className="flex flex-wrap gap-1.5">
                                                             {item.stocks.map(
-                                                                (s) => {
-                                                                    const isSelectedWh =
-                                                                        warehouseFilter !==
-                                                                            'all' &&
-                                                                        s.warehouse_id ===
-                                                                            Number(
-                                                                                warehouseFilter,
-                                                                            );
-                                                                    return (
-                                                                        <div
-                                                                            key={
-                                                                                s.warehouse_id
+                                                                (s) => (
+                                                                    <div
+                                                                        key={
+                                                                            s.warehouse_id
+                                                                        }
+                                                                        className="flex items-center gap-1.5 rounded border bg-muted/40 px-2 py-1 text-xs"
+                                                                    >
+                                                                        <span className="font-semibold text-muted-foreground">
+                                                                            {
+                                                                                s.warehouse_code
                                                                             }
-                                                                            className={`flex items-center gap-1.5 rounded border px-2 py-1 text-xs ${
-                                                                                isSelectedWh
-                                                                                    ? 'border-primary bg-primary/5 font-medium'
-                                                                                    : 'bg-muted/40'
+                                                                            :
+                                                                        </span>
+                                                                        <span
+                                                                            className={`font-mono ${
+                                                                                s.is_out_of_stock
+                                                                                    ? 'font-bold text-destructive'
+                                                                                    : s.is_low_stock
+                                                                                      ? 'font-semibold text-amber-600 dark:text-amber-400'
+                                                                                      : s.is_over_stock
+                                                                                        ? 'font-semibold text-blue-600 dark:text-blue-400'
+                                                                                        : 'text-foreground'
                                                                             }`}
                                                                         >
-                                                                            <span className="font-semibold text-muted-foreground">
+                                                                            {s.current_quantity.toLocaleString(
+                                                                                'es-PE',
                                                                                 {
-                                                                                    s.warehouse_code
-                                                                                }
-                                                                                :
-                                                                            </span>
-                                                                            <span
-                                                                                className={`font-mono ${
-                                                                                    s.is_out_of_stock
-                                                                                        ? 'font-bold text-destructive'
-                                                                                        : s.is_low_stock
-                                                                                          ? 'font-semibold text-amber-600 dark:text-amber-400'
-                                                                                          : 'text-foreground'
-                                                                                }`}
-                                                                            >
-                                                                                {s.current_quantity.toLocaleString(
-                                                                                    'es-PE',
-                                                                                    {
-                                                                                        minimumFractionDigits: 0,
-                                                                                        maximumFractionDigits: 2,
-                                                                                    },
-                                                                                )}
-                                                                            </span>
-                                                                            {s.min_quantity >
-                                                                                0 && (
-                                                                                <span
-                                                                                    className="text-[10px] text-muted-foreground"
-                                                                                    title={`Stock mínimo configurado: ${s.min_quantity}`}
-                                                                                >
-                                                                                    (mín{' '}
-                                                                                    {
-                                                                                        s.min_quantity
-                                                                                    }
-                                                                                    )
-                                                                                </span>
+                                                                                    minimumFractionDigits: 0,
+                                                                                    maximumFractionDigits: 2,
+                                                                                },
                                                                             )}
-                                                                        </div>
-                                                                    );
-                                                                },
+                                                                        </span>
+                                                                        {s.min_quantity >
+                                                                            0 && (
+                                                                            <span className="text-[10px] text-muted-foreground">
+                                                                                (mín{' '}
+                                                                                {
+                                                                                    s.min_quantity
+                                                                                }
+                                                                                )
+                                                                            </span>
+                                                                        )}
+                                                                    </div>
+                                                                ),
                                                             )}
                                                         </div>
                                                     </td>
                                                     <td className="px-4 py-3 text-center">
-                                                        <div className="flex items-center justify-center gap-1.5">
+                                                        <div className="flex items-center justify-center gap-1">
                                                             <Button
                                                                 variant="outline"
                                                                 size="sm"
@@ -835,27 +1239,41 @@ export default function InventoryIndex({
                                                                     )
                                                                 }
                                                                 className="h-8 gap-1 text-xs"
-                                                                title="Ver movimientos Kardex"
                                                             >
                                                                 <History className="h-3.5 w-3.5" />
                                                                 Kardex
                                                             </Button>
                                                             {permissions.can_adjust_stock &&
                                                                 !is_read_only && (
-                                                                    <Button
-                                                                        variant="ghost"
-                                                                        size="sm"
-                                                                        onClick={() =>
-                                                                            openAdjustStockModal(
-                                                                                item,
-                                                                            )
-                                                                        }
-                                                                        className="h-8 gap-1 text-xs text-primary"
-                                                                        title="Ajustar stock de este producto"
-                                                                    >
-                                                                        <SlidersHorizontal className="h-3.5 w-3.5" />
-                                                                        Ajustar
-                                                                    </Button>
+                                                                    <>
+                                                                        <Button
+                                                                            variant="ghost"
+                                                                            size="sm"
+                                                                            onClick={() =>
+                                                                                openAdjustStockModal(
+                                                                                    item,
+                                                                                )
+                                                                            }
+                                                                            className="h-8 gap-1 text-xs text-primary"
+                                                                        >
+                                                                            <SlidersHorizontal className="h-3.5 w-3.5" />
+                                                                            Ajustar
+                                                                        </Button>
+                                                                        <Button
+                                                                            variant="ghost"
+                                                                            size="sm"
+                                                                            onClick={() =>
+                                                                                openThresholdsModal(
+                                                                                    item,
+                                                                                )
+                                                                            }
+                                                                            className="h-8 gap-1 text-xs text-muted-foreground"
+                                                                            title="Configurar stock mínimo y máximo"
+                                                                        >
+                                                                            <BellRing className="h-3.5 w-3.5" />
+                                                                            Umbrales
+                                                                        </Button>
+                                                                    </>
                                                                 )}
                                                         </div>
                                                     </td>
@@ -880,188 +1298,420 @@ export default function InventoryIndex({
                     </div>
                 )}
 
-                {/* Tab: Almacenes y Sedes */}
-                {activeTab === 'warehouses' && (
-                    <div className="space-y-4">
-                        <div className="rounded-md border bg-card">
-                            <div className="overflow-x-auto">
-                                <table className="w-full text-left text-sm">
-                                    <thead className="border-b bg-muted/40 text-xs font-semibold text-muted-foreground uppercase">
-                                        <tr>
-                                            <th className="px-4 py-3">
-                                                Código
-                                            </th>
-                                            <th className="px-4 py-3">
-                                                Nombre del Almacén / Sede
-                                            </th>
-                                            <th className="px-4 py-3">
-                                                Dirección Física
-                                            </th>
-                                            <th className="px-4 py-3 text-center">
-                                                Predeterminado
-                                            </th>
-                                            <th className="px-4 py-3 text-center">
-                                                Estado
-                                            </th>
-                                            <th className="px-4 py-3 text-center">
-                                                Acciones
-                                            </th>
-                                        </tr>
-                                    </thead>
-                                    <tbody className="divide-y">
-                                        {warehouses.length > 0 ? (
-                                            warehouses.map((w) => (
+                {/* Tab: Alertas de Stock */}
+                {activeTab === 'alerts' && (
+                    <div className="rounded-md border bg-card">
+                        <div className="overflow-x-auto">
+                            <table className="w-full text-left text-sm">
+                                <thead className="border-b bg-muted/40 text-xs font-semibold text-muted-foreground uppercase">
+                                    <tr>
+                                        <th className="px-4 py-3">Alerta</th>
+                                        <th className="px-4 py-3">Producto</th>
+                                        <th className="px-4 py-3">Almacén</th>
+                                        <th className="px-4 py-3 text-right">
+                                            Stock Actual
+                                        </th>
+                                        <th className="px-4 py-3 text-right">
+                                            Mín / Máx
+                                        </th>
+                                        <th className="px-4 py-3 text-center">
+                                            Acción
+                                        </th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y">
+                                    {alerts.length > 0 ? (
+                                        alerts.map((alert) => {
+                                            const item = stock_items.find(
+                                                (p) =>
+                                                    p.id === alert.product_id,
+                                            );
+                                            return (
                                                 <tr
-                                                    key={w.id}
-                                                    className="transition-colors hover:bg-muted/30"
+                                                    key={alert.id}
+                                                    className="hover:bg-muted/30"
                                                 >
-                                                    <td className="px-4 py-3 font-mono font-semibold">
-                                                        {w.code}
-                                                    </td>
                                                     <td className="px-4 py-3">
-                                                        <div className="font-semibold text-foreground">
-                                                            {w.name}
-                                                        </div>
-                                                        <div className="text-xs text-muted-foreground">
-                                                            {w.stocks_count}{' '}
-                                                            productos
-                                                            registrados en esta
-                                                            sede
-                                                        </div>
-                                                    </td>
-                                                    <td className="px-4 py-3 text-muted-foreground">
-                                                        {w.address || '—'}
-                                                    </td>
-                                                    <td className="px-4 py-3 text-center">
-                                                        {w.is_default ? (
-                                                            <Badge className="border-emerald-200 bg-emerald-600/15 text-emerald-700 hover:bg-emerald-600/25 dark:text-emerald-300">
-                                                                Principal
+                                                        {alert.alert_level ===
+                                                        'out_of_stock' ? (
+                                                            <Badge variant="destructive">
+                                                                Agotado
+                                                            </Badge>
+                                                        ) : alert.alert_level ===
+                                                          'low_stock' ? (
+                                                            <Badge className="border-amber-200 bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                                                                Stock Bajo
                                                             </Badge>
                                                         ) : (
-                                                            permissions.can_manage_warehouses &&
+                                                            <Badge className="border-blue-200 bg-blue-500/15 text-blue-700 dark:text-blue-300">
+                                                                Sobrestock
+                                                            </Badge>
+                                                        )}
+                                                    </td>
+                                                    <td className="px-4 py-3">
+                                                        <div className="font-semibold">
+                                                            {alert.product_name}
+                                                        </div>
+                                                        <div className="font-mono text-xs text-muted-foreground">
+                                                            SKU:{' '}
+                                                            {alert.product_sku}
+                                                        </div>
+                                                    </td>
+                                                    <td className="px-4 py-3">
+                                                        {alert.warehouse_name} (
+                                                        {alert.warehouse_code})
+                                                    </td>
+                                                    <td className="px-4 py-3 text-right font-mono font-bold">
+                                                        {alert.current_quantity}{' '}
+                                                        {alert.unit_code}
+                                                    </td>
+                                                    <td className="px-4 py-3 text-right font-mono text-xs text-muted-foreground">
+                                                        Mín:{' '}
+                                                        {alert.min_quantity} /
+                                                        Máx:{' '}
+                                                        {alert.max_quantity ??
+                                                            '—'}
+                                                    </td>
+                                                    <td className="px-4 py-3 text-center">
+                                                        {item &&
+                                                            permissions.can_adjust_stock &&
+                                                            !is_read_only && (
+                                                                <Button
+                                                                    variant="outline"
+                                                                    size="sm"
+                                                                    onClick={() =>
+                                                                        openAdjustStockModal(
+                                                                            item,
+                                                                            alert.warehouse_id,
+                                                                        )
+                                                                    }
+                                                                    className="h-8 text-xs"
+                                                                >
+                                                                    Reabastecer
+                                                                    / Ajustar
+                                                                </Button>
+                                                            )}
+                                                    </td>
+                                                </tr>
+                                            );
+                                        })
+                                    ) : (
+                                        <tr>
+                                            <td
+                                                colSpan={6}
+                                                className="py-8 text-center text-muted-foreground"
+                                            >
+                                                No existen alertas de stock
+                                                activas. Todas las existencias
+                                                se encuentran dentro de sus
+                                                umbrales configurados.
+                                            </td>
+                                        </tr>
+                                    )}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                )}
+
+                {/* Tab: Conteos Físicos */}
+                {activeTab === 'counts' && (
+                    <div className="rounded-md border bg-card">
+                        <div className="overflow-x-auto">
+                            <table className="w-full text-left text-sm">
+                                <thead className="border-b bg-muted/40 text-xs font-semibold text-muted-foreground uppercase">
+                                    <tr>
+                                        <th className="px-4 py-3">Código</th>
+                                        <th className="px-4 py-3">Almacén</th>
+                                        <th className="px-4 py-3 text-center">
+                                            Ítems
+                                        </th>
+                                        <th className="px-4 py-3 text-center">
+                                            Estado
+                                        </th>
+                                        <th className="px-4 py-3">Fecha</th>
+                                        <th className="px-4 py-3 text-center">
+                                            Acciones
+                                        </th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y">
+                                    {counts.length > 0 ? (
+                                        counts.map((c) => (
+                                            <tr
+                                                key={c.id}
+                                                className="hover:bg-muted/30"
+                                            >
+                                                <td className="px-4 py-3 font-mono font-semibold">
+                                                    {c.count_number}
+                                                </td>
+                                                <td className="px-4 py-3">
+                                                    {c.warehouse.name} (
+                                                    {c.warehouse.code})
+                                                </td>
+                                                <td className="px-4 py-3 text-center font-mono">
+                                                    {c.items_count}
+                                                </td>
+                                                <td className="px-4 py-3 text-center">
+                                                    {c.status ===
+                                                    'in_progress' ? (
+                                                        <Badge className="border-blue-200 bg-blue-600/15 text-blue-700 dark:text-blue-300">
+                                                            {c.status_label}
+                                                        </Badge>
+                                                    ) : c.status ===
+                                                      'completed' ? (
+                                                        <Badge className="border-emerald-200 bg-emerald-600/15 text-emerald-700 dark:text-emerald-300">
+                                                            {c.status_label}
+                                                        </Badge>
+                                                    ) : (
+                                                        <Badge variant="secondary">
+                                                            {c.status_label}
+                                                        </Badge>
+                                                    )}
+                                                </td>
+                                                <td className="px-4 py-3 font-mono text-xs text-muted-foreground">
+                                                    {new Date(
+                                                        c.created_at,
+                                                    ).toLocaleString('es-PE', {
+                                                        dateStyle: 'short',
+                                                        timeStyle: 'short',
+                                                    })}
+                                                </td>
+                                                <td className="px-4 py-3 text-center">
+                                                    <div className="flex items-center justify-center gap-1.5">
+                                                        <Button
+                                                            variant="outline"
+                                                            size="sm"
+                                                            onClick={() =>
+                                                                openCountDetail(
+                                                                    c.id,
+                                                                )
+                                                            }
+                                                            className="h-8 text-xs"
+                                                        >
+                                                            {c.status ===
+                                                                'in_progress' &&
+                                                            permissions.can_adjust_stock &&
+                                                            !is_read_only
+                                                                ? 'Contar / Conciliar'
+                                                                : 'Ver Detalle'}
+                                                        </Button>
+                                                        {c.status ===
+                                                            'in_progress' &&
+                                                            permissions.can_adjust_stock &&
                                                             !is_read_only && (
                                                                 <Button
                                                                     variant="ghost"
                                                                     size="sm"
                                                                     onClick={() =>
-                                                                        setDefaultWarehouse(
-                                                                            w,
+                                                                        cancelCount(
+                                                                            c,
                                                                         )
                                                                     }
-                                                                    className="h-7 text-xs text-muted-foreground hover:text-foreground"
+                                                                    className="h-8 text-xs text-destructive"
                                                                 >
-                                                                    Marcar
-                                                                    Principal
+                                                                    Anular
                                                                 </Button>
-                                                            )
-                                                        )}
-                                                    </td>
-                                                    <td className="px-4 py-3 text-center">
-                                                        {w.is_active ? (
-                                                            <Badge
-                                                                variant="outline"
-                                                                className="border-emerald-300 bg-emerald-500/10 text-xs text-emerald-600"
-                                                            >
-                                                                Activo
-                                                            </Badge>
-                                                        ) : (
-                                                            <Badge
-                                                                variant="secondary"
-                                                                className="text-xs"
-                                                            >
-                                                                Inactivo
-                                                            </Badge>
-                                                        )}
-                                                    </td>
-                                                    <td className="px-4 py-3 text-center">
-                                                        <div className="flex items-center justify-center gap-1">
-                                                            {permissions.can_manage_warehouses &&
-                                                                !is_read_only && (
-                                                                    <>
-                                                                        <Button
-                                                                            variant="ghost"
-                                                                            size="icon"
-                                                                            onClick={() =>
-                                                                                openEditWarehouse(
-                                                                                    w,
-                                                                                )
-                                                                            }
-                                                                            className="h-8 w-8"
-                                                                            title="Editar almacén"
-                                                                        >
-                                                                            <Edit3 className="h-4 w-4" />
-                                                                        </Button>
-                                                                        <Button
-                                                                            variant="ghost"
-                                                                            size="icon"
-                                                                            onClick={() =>
-                                                                                toggleWarehouseStatus(
-                                                                                    w,
-                                                                                )
-                                                                            }
-                                                                            className="h-8 w-8 text-muted-foreground hover:text-foreground"
-                                                                            title={
-                                                                                w.is_active
-                                                                                    ? 'Desactivar sede'
-                                                                                    : 'Activar sede'
-                                                                            }
-                                                                        >
-                                                                            {w.is_active ? (
-                                                                                <XCircle className="h-4 w-4 text-destructive" />
-                                                                            ) : (
-                                                                                <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                                                                            )}
-                                                                        </Button>
-                                                                        {w.stocks_count ===
-                                                                            0 &&
-                                                                            !w.is_default && (
-                                                                                <Button
-                                                                                    variant="ghost"
-                                                                                    size="icon"
-                                                                                    onClick={() =>
-                                                                                        deleteWarehouse(
-                                                                                            w,
-                                                                                        )
-                                                                                    }
-                                                                                    className="h-8 w-8 text-destructive"
-                                                                                    title="Eliminar sede"
-                                                                                >
-                                                                                    <Trash2 className="h-4 w-4" />
-                                                                                </Button>
-                                                                            )}
-                                                                    </>
-                                                                )}
-                                                        </div>
-                                                    </td>
-                                                </tr>
-                                            ))
-                                        ) : (
-                                            <tr>
-                                                <td
-                                                    colSpan={6}
-                                                    className="py-8 text-center text-muted-foreground"
-                                                >
-                                                    No hay almacenes
-                                                    configurados en la empresa.
+                                                            )}
+                                                    </div>
                                                 </td>
                                             </tr>
-                                        )}
-                                    </tbody>
-                                </table>
-                            </div>
+                                        ))
+                                    ) : (
+                                        <tr>
+                                            <td
+                                                colSpan={6}
+                                                className="py-8 text-center text-muted-foreground"
+                                            >
+                                                No se han registrado conteos
+                                                físicos aún.
+                                            </td>
+                                        </tr>
+                                    )}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                )}
+
+                {/* Tab: Almacenes y Sedes */}
+                {activeTab === 'warehouses' && (
+                    <div className="rounded-md border bg-card">
+                        <div className="overflow-x-auto">
+                            <table className="w-full text-left text-sm">
+                                <thead className="border-b bg-muted/40 text-xs font-semibold text-muted-foreground uppercase">
+                                    <tr>
+                                        <th className="px-4 py-3">Código</th>
+                                        <th className="px-4 py-3">
+                                            Nombre del Almacén / Sede
+                                        </th>
+                                        <th className="px-4 py-3">
+                                            Dirección Física
+                                        </th>
+                                        <th className="px-4 py-3 text-center">
+                                            Predeterminado
+                                        </th>
+                                        <th className="px-4 py-3 text-center">
+                                            Estado
+                                        </th>
+                                        <th className="px-4 py-3 text-center">
+                                            Acciones
+                                        </th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y">
+                                    {warehouses.length > 0 ? (
+                                        warehouses.map((w) => (
+                                            <tr
+                                                key={w.id}
+                                                className="transition-colors hover:bg-muted/30"
+                                            >
+                                                <td className="px-4 py-3 font-mono font-semibold">
+                                                    {w.code}
+                                                </td>
+                                                <td className="px-4 py-3">
+                                                    <div className="font-semibold text-foreground">
+                                                        {w.name}
+                                                    </div>
+                                                    <div className="text-xs text-muted-foreground">
+                                                        {w.stocks_count}{' '}
+                                                        productos registrados en
+                                                        esta sede
+                                                    </div>
+                                                </td>
+                                                <td className="px-4 py-3 text-muted-foreground">
+                                                    {w.address || '—'}
+                                                </td>
+                                                <td className="px-4 py-3 text-center">
+                                                    {w.is_default ? (
+                                                        <Badge className="border-emerald-200 bg-emerald-600/15 text-emerald-700 hover:bg-emerald-600/25 dark:text-emerald-300">
+                                                            Principal
+                                                        </Badge>
+                                                    ) : (
+                                                        permissions.can_manage_warehouses &&
+                                                        !is_read_only && (
+                                                            <Button
+                                                                variant="ghost"
+                                                                size="sm"
+                                                                onClick={() =>
+                                                                    setDefaultWarehouse(
+                                                                        w,
+                                                                    )
+                                                                }
+                                                                className="h-7 text-xs text-muted-foreground hover:text-foreground"
+                                                            >
+                                                                Marcar Principal
+                                                            </Button>
+                                                        )
+                                                    )}
+                                                </td>
+                                                <td className="px-4 py-3 text-center">
+                                                    {w.is_active ? (
+                                                        <Badge
+                                                            variant="outline"
+                                                            className="border-emerald-300 bg-emerald-500/10 text-xs text-emerald-600"
+                                                        >
+                                                            Activo
+                                                        </Badge>
+                                                    ) : (
+                                                        <Badge
+                                                            variant="secondary"
+                                                            className="text-xs"
+                                                        >
+                                                            Inactivo
+                                                        </Badge>
+                                                    )}
+                                                </td>
+                                                <td className="px-4 py-3 text-center">
+                                                    <div className="flex items-center justify-center gap-1">
+                                                        {permissions.can_manage_warehouses &&
+                                                            !is_read_only && (
+                                                                <>
+                                                                    <Button
+                                                                        variant="ghost"
+                                                                        size="icon"
+                                                                        onClick={() =>
+                                                                            openEditWarehouse(
+                                                                                w,
+                                                                            )
+                                                                        }
+                                                                        className="h-8 w-8"
+                                                                        title="Editar almacén"
+                                                                    >
+                                                                        <Edit3 className="h-4 w-4" />
+                                                                    </Button>
+                                                                    <Button
+                                                                        variant="ghost"
+                                                                        size="icon"
+                                                                        onClick={() =>
+                                                                            toggleWarehouseStatus(
+                                                                                w,
+                                                                            )
+                                                                        }
+                                                                        className="h-8 w-8 text-muted-foreground hover:text-foreground"
+                                                                        title={
+                                                                            w.is_active
+                                                                                ? 'Desactivar sede'
+                                                                                : 'Activar sede'
+                                                                        }
+                                                                    >
+                                                                        {w.is_active ? (
+                                                                            <XCircle className="h-4 w-4 text-destructive" />
+                                                                        ) : (
+                                                                            <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                                                                        )}
+                                                                    </Button>
+                                                                    {w.stocks_count ===
+                                                                        0 &&
+                                                                        !w.is_default && (
+                                                                            <Button
+                                                                                variant="ghost"
+                                                                                size="icon"
+                                                                                onClick={() =>
+                                                                                    deleteWarehouse(
+                                                                                        w,
+                                                                                    )
+                                                                                }
+                                                                                className="h-8 w-8 text-destructive"
+                                                                                title="Eliminar sede"
+                                                                            >
+                                                                                <Trash2 className="h-4 w-4" />
+                                                                            </Button>
+                                                                        )}
+                                                                </>
+                                                            )}
+                                                    </div>
+                                                </td>
+                                            </tr>
+                                        ))
+                                    ) : (
+                                        <tr>
+                                            <td
+                                                colSpan={6}
+                                                className="py-8 text-center text-muted-foreground"
+                                            >
+                                                No hay almacenes configurados en
+                                                la empresa.
+                                            </td>
+                                        </tr>
+                                    )}
+                                </tbody>
+                            </table>
                         </div>
                     </div>
                 )}
             </div>
 
-            {/* Modal: Ajustar Stock Manual */}
+            {/* Modal: Ajustar Stock / Devoluciones */}
             <Dialog open={adjustModalOpen} onOpenChange={setAdjustModalOpen}>
                 <DialogContent className="sm:max-w-md">
                     <DialogHeader>
-                        <DialogTitle>Ajuste Manual de Inventario</DialogTitle>
+                        <DialogTitle>
+                            Ajuste o Devolución de Inventario
+                        </DialogTitle>
                         <DialogDescription>
-                            Registre movimientos de inventario directo con
-                            cálculo atómico de Kardex y control de saldos.
+                            Registre ajustes manuales, saldos iniciales o
+                            devoluciones con cálculo atómico de Kardex.
                         </DialogDescription>
                     </DialogHeader>
 
@@ -1072,23 +1722,19 @@ export default function InventoryIndex({
                                 id="adjust_product"
                                 value={adjustForm.data.product_id}
                                 onChange={(e) => {
-                                    adjustForm.setData(
-                                        'product_id',
-                                        e.target.value,
-                                    );
                                     const p = stock_items.find(
                                         (item) =>
                                             String(item.id) === e.target.value,
                                     );
-                                    if (p?.cost_price) {
-                                        adjustForm.setData((prev) => ({
-                                            ...prev,
-                                            product_id: e.target.value,
-                                            unit_cost: String(p.cost_price),
-                                        }));
-                                    }
+                                    adjustForm.setData((prev) => ({
+                                        ...prev,
+                                        product_id: e.target.value,
+                                        unit_cost: p?.cost_price
+                                            ? String(p.cost_price)
+                                            : prev.unit_cost,
+                                    }));
                                 }}
-                                className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs transition-colors focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+                                className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs"
                             >
                                 <option value="" disabled>
                                     Seleccione un producto
@@ -1118,21 +1764,19 @@ export default function InventoryIndex({
                                         e.target.value,
                                     )
                                 }
-                                className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs transition-colors focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+                                className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs"
                             >
                                 <option value="" disabled>
                                     Seleccione un almacén
                                 </option>
-                                {warehouses
-                                    .filter((w) => w.is_active)
-                                    .map((wh) => (
-                                        <option key={wh.id} value={wh.id}>
-                                            {wh.name} ({wh.code}){' '}
-                                            {wh.is_default
-                                                ? '— Predeterminado'
-                                                : ''}
-                                        </option>
-                                    ))}
+                                {activeWarehouses.map((wh) => (
+                                    <option key={wh.id} value={wh.id}>
+                                        {wh.name} ({wh.code}){' '}
+                                        {wh.is_default
+                                            ? '— Predeterminado'
+                                            : ''}
+                                    </option>
+                                ))}
                             </select>
                             <InputError
                                 message={adjustForm.errors.warehouse_id}
@@ -1145,30 +1789,29 @@ export default function InventoryIndex({
                             </Label>
                             <select
                                 id="adjust_type"
-                                value={adjustForm.data.movement_type}
+                                value={adjustForm.data.type}
                                 onChange={(e) =>
-                                    adjustForm.setData(
-                                        'movement_type',
-                                        e.target.value,
-                                    )
+                                    adjustForm.setData('type', e.target.value)
                                 }
-                                className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs transition-colors focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+                                className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs"
                             >
                                 <option value="adjustment_in">
-                                    Ajuste Positivo (+ Ingreso por sobrante /
-                                    conteo)
+                                    Ajuste Positivo (+ Sobrante / Corrección)
                                 </option>
                                 <option value="adjustment_out">
-                                    Ajuste Negativo (- Salida por merma / daño /
-                                    conteo)
+                                    Ajuste Negativo (- Merma / Daño / Faltante)
+                                </option>
+                                <option value="return_in">
+                                    Devolución de Cliente (+ Reingreso)
+                                </option>
+                                <option value="return_out">
+                                    Devolución a Proveedor (- Salida)
                                 </option>
                                 <option value="initial">
                                     Saldo Inicial de Inventario (+)
                                 </option>
                             </select>
-                            <InputError
-                                message={adjustForm.errors.movement_type}
-                            />
+                            <InputError message={adjustForm.errors.type} />
                         </div>
 
                         <div className="grid grid-cols-2 gap-3">
@@ -1188,7 +1831,6 @@ export default function InventoryIndex({
                                             e.target.value,
                                         )
                                     }
-                                    placeholder="Ej. 10"
                                 />
                                 <InputError
                                     message={adjustForm.errors.quantity}
@@ -1230,8 +1872,8 @@ export default function InventoryIndex({
                                 onChange={(e) =>
                                     adjustForm.setData('notes', e.target.value)
                                 }
-                                placeholder="Ej. Conteo físico de existencias mensual..."
-                                className="flex w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-xs transition-colors placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+                                placeholder="Ej. Devolución por cambio de talla / Merma..."
+                                className="flex w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-xs"
                             />
                             <InputError message={adjustForm.errors.notes} />
                         </div>
@@ -1250,10 +1892,535 @@ export default function InventoryIndex({
                             >
                                 {adjustForm.processing
                                     ? 'Registrando...'
-                                    : 'Confirmar Ajuste'}
+                                    : 'Confirmar Movimiento'}
                             </Button>
                         </DialogFooter>
                     </form>
+                </DialogContent>
+            </Dialog>
+
+            {/* Modal: Transferir entre Almacenes */}
+            <Dialog
+                open={transferModalOpen}
+                onOpenChange={setTransferModalOpen}
+            >
+                <DialogContent className="sm:max-w-md">
+                    <DialogHeader>
+                        <DialogTitle>Transferencia entre Almacenes</DialogTitle>
+                        <DialogDescription>
+                            Traslade existencias entre dos sedes activas en una
+                            sola transacción atómica de Kardex.
+                        </DialogDescription>
+                    </DialogHeader>
+                    <form onSubmit={submitTransfer} className="space-y-4">
+                        <div className="space-y-1.5">
+                            <Label>Producto *</Label>
+                            <select
+                                value={transferForm.data.product_id}
+                                onChange={(e) =>
+                                    transferForm.setData(
+                                        'product_id',
+                                        e.target.value,
+                                    )
+                                }
+                                className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm"
+                            >
+                                <option value="" disabled>
+                                    Seleccione producto
+                                </option>
+                                {stock_items.map((p) => (
+                                    <option key={p.id} value={p.id}>
+                                        {p.sku} — {p.name}
+                                    </option>
+                                ))}
+                            </select>
+                            <InputError
+                                message={transferForm.errors.product_id}
+                            />
+                        </div>
+                        <div className="grid grid-cols-2 gap-3">
+                            <div className="space-y-1.5">
+                                <Label>Almacén Origen *</Label>
+                                <select
+                                    value={
+                                        transferForm.data.source_warehouse_id
+                                    }
+                                    onChange={(e) =>
+                                        transferForm.setData(
+                                            'source_warehouse_id',
+                                            e.target.value,
+                                        )
+                                    }
+                                    className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm"
+                                >
+                                    {activeWarehouses.map((w) => (
+                                        <option key={w.id} value={w.id}>
+                                            {w.name} ({w.code})
+                                        </option>
+                                    ))}
+                                </select>
+                                <InputError
+                                    message={
+                                        transferForm.errors.source_warehouse_id
+                                    }
+                                />
+                            </div>
+                            <div className="space-y-1.5">
+                                <Label>Almacén Destino *</Label>
+                                <select
+                                    value={
+                                        transferForm.data
+                                            .destination_warehouse_id
+                                    }
+                                    onChange={(e) =>
+                                        transferForm.setData(
+                                            'destination_warehouse_id',
+                                            e.target.value,
+                                        )
+                                    }
+                                    className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm"
+                                >
+                                    {activeWarehouses.map((w) => (
+                                        <option key={w.id} value={w.id}>
+                                            {w.name} ({w.code})
+                                        </option>
+                                    ))}
+                                </select>
+                                <InputError
+                                    message={
+                                        transferForm.errors
+                                            .destination_warehouse_id
+                                    }
+                                />
+                            </div>
+                        </div>
+                        <div className="space-y-1.5">
+                            <Label>Cantidad *</Label>
+                            <Input
+                                type="number"
+                                step="any"
+                                min="0.0001"
+                                value={transferForm.data.quantity}
+                                onChange={(e) =>
+                                    transferForm.setData(
+                                        'quantity',
+                                        e.target.value,
+                                    )
+                                }
+                            />
+                            <InputError
+                                message={transferForm.errors.quantity}
+                            />
+                        </div>
+                        <div className="space-y-1.5">
+                            <Label>Notas</Label>
+                            <Input
+                                value={transferForm.data.notes}
+                                onChange={(e) =>
+                                    transferForm.setData(
+                                        'notes',
+                                        e.target.value,
+                                    )
+                                }
+                                placeholder="Ej. Reabastecimiento semanal"
+                            />
+                        </div>
+                        <DialogFooter>
+                            <Button
+                                type="button"
+                                variant="outline"
+                                onClick={() => setTransferModalOpen(false)}
+                            >
+                                Cancelar
+                            </Button>
+                            <Button
+                                type="submit"
+                                disabled={transferForm.processing}
+                            >
+                                {transferForm.processing
+                                    ? 'Transfiriendo...'
+                                    : 'Confirmar Transferencia'}
+                            </Button>
+                        </DialogFooter>
+                    </form>
+                </DialogContent>
+            </Dialog>
+
+            {/* Modal: Umbrales de Alerta */}
+            <Dialog
+                open={thresholdsModalOpen}
+                onOpenChange={setThresholdsModalOpen}
+            >
+                <DialogContent className="sm:max-w-md">
+                    <DialogHeader>
+                        <DialogTitle>
+                            Umbrales de Alerta de Stock (Mín / Máx)
+                        </DialogTitle>
+                        <DialogDescription>
+                            Configure los límites de reposición y sobrestock por
+                            almacén.
+                        </DialogDescription>
+                    </DialogHeader>
+                    <form onSubmit={submitThresholds} className="space-y-4">
+                        <div className="space-y-1.5">
+                            <Label>Almacén *</Label>
+                            <select
+                                value={thresholdsForm.data.warehouse_id}
+                                onChange={(e) =>
+                                    thresholdsForm.setData(
+                                        'warehouse_id',
+                                        e.target.value,
+                                    )
+                                }
+                                className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm"
+                            >
+                                {warehouses.map((w) => (
+                                    <option key={w.id} value={w.id}>
+                                        {w.name} ({w.code})
+                                    </option>
+                                ))}
+                            </select>
+                        </div>
+                        <div className="grid grid-cols-2 gap-3">
+                            <div className="space-y-1.5">
+                                <Label>Stock Mínimo *</Label>
+                                <Input
+                                    type="number"
+                                    step="any"
+                                    min="0"
+                                    value={thresholdsForm.data.min_quantity}
+                                    onChange={(e) =>
+                                        thresholdsForm.setData(
+                                            'min_quantity',
+                                            e.target.value,
+                                        )
+                                    }
+                                />
+                                <InputError
+                                    message={thresholdsForm.errors.min_quantity}
+                                />
+                            </div>
+                            <div className="space-y-1.5">
+                                <Label>Stock Máximo (Opcional)</Label>
+                                <Input
+                                    type="number"
+                                    step="any"
+                                    min="0"
+                                    value={thresholdsForm.data.max_quantity}
+                                    onChange={(e) =>
+                                        thresholdsForm.setData(
+                                            'max_quantity',
+                                            e.target.value,
+                                        )
+                                    }
+                                    placeholder="Sin límite"
+                                />
+                                <InputError
+                                    message={thresholdsForm.errors.max_quantity}
+                                />
+                            </div>
+                        </div>
+                        <DialogFooter>
+                            <Button
+                                type="button"
+                                variant="outline"
+                                onClick={() => setThresholdsModalOpen(false)}
+                            >
+                                Cancelar
+                            </Button>
+                            <Button
+                                type="submit"
+                                disabled={thresholdsForm.processing}
+                            >
+                                Guardar Umbrales
+                            </Button>
+                        </DialogFooter>
+                    </form>
+                </DialogContent>
+            </Dialog>
+
+            {/* Modal: Nuevo Conteo Físico */}
+            <Dialog
+                open={newCountModalOpen}
+                onOpenChange={setNewCountModalOpen}
+            >
+                <DialogContent className="sm:max-w-md">
+                    <DialogHeader>
+                        <DialogTitle>Iniciar Conteo Físico</DialogTitle>
+                        <DialogDescription>
+                            Se tomará una fotografía del stock teórico actual en
+                            el almacén seleccionado para conciliarlo contra el
+                            conteo real.
+                        </DialogDescription>
+                    </DialogHeader>
+                    <form onSubmit={submitNewCount} className="space-y-4">
+                        <div className="space-y-1.5">
+                            <Label>Almacén *</Label>
+                            <select
+                                value={newCountForm.data.warehouse_id}
+                                onChange={(e) =>
+                                    newCountForm.setData(
+                                        'warehouse_id',
+                                        e.target.value,
+                                    )
+                                }
+                                className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm"
+                            >
+                                {activeWarehouses.map((w) => (
+                                    <option key={w.id} value={w.id}>
+                                        {w.name} ({w.code})
+                                    </option>
+                                ))}
+                            </select>
+                            <InputError
+                                message={newCountForm.errors.warehouse_id}
+                            />
+                        </div>
+                        <div className="space-y-1.5">
+                            <Label>Observaciones</Label>
+                            <Input
+                                value={newCountForm.data.notes}
+                                onChange={(e) =>
+                                    newCountForm.setData(
+                                        'notes',
+                                        e.target.value,
+                                    )
+                                }
+                                placeholder="Ej. Inventario general de cierre mensual"
+                            />
+                        </div>
+                        <DialogFooter>
+                            <Button
+                                type="button"
+                                variant="outline"
+                                onClick={() => setNewCountModalOpen(false)}
+                            >
+                                Cancelar
+                            </Button>
+                            <Button
+                                type="submit"
+                                disabled={newCountForm.processing}
+                            >
+                                {newCountForm.processing
+                                    ? 'Iniciando...'
+                                    : 'Iniciar Conteo'}
+                            </Button>
+                        </DialogFooter>
+                    </form>
+                </DialogContent>
+            </Dialog>
+
+            {/* Modal: Detalle y Conciliación de Conteo Físico */}
+            <Dialog open={countDetailOpen} onOpenChange={setCountDetailOpen}>
+                <DialogContent className="flex max-h-[90vh] flex-col sm:max-w-4xl">
+                    <DialogHeader>
+                        <DialogTitle>
+                            Conteo Físico {activeCount?.count_number}
+                        </DialogTitle>
+                        <DialogDescription>
+                            {activeCount
+                                ? `${activeCount.warehouse.name} (${activeCount.warehouse.code}) — Estado: ${activeCount.status_label}`
+                                : 'Cargando detalle...'}
+                        </DialogDescription>
+                    </DialogHeader>
+                    <div className="flex-1 overflow-y-auto">
+                        {countLoading || !activeCount ? (
+                            <div className="py-10 text-center text-sm text-muted-foreground">
+                                Cargando ítems del conteo...
+                            </div>
+                        ) : (
+                            <table className="w-full text-left text-xs">
+                                <thead className="border-b bg-muted/40 font-semibold text-muted-foreground uppercase">
+                                    <tr>
+                                        <th className="px-3 py-2">Producto</th>
+                                        <th className="px-3 py-2 text-right">
+                                            Sistema
+                                        </th>
+                                        <th className="px-3 py-2 text-right">
+                                            Contado Físico
+                                        </th>
+                                        <th className="px-3 py-2 text-right">
+                                            Diferencia
+                                        </th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y">
+                                    {activeCount.items.map((item) => {
+                                        const inputVal =
+                                            countInputs[item.product_id]
+                                                ?.quantity ?? '';
+                                        const numericCounted =
+                                            activeCount.status === 'in_progress'
+                                                ? Number(inputVal || 0)
+                                                : (item.counted_quantity ?? 0);
+                                        const diff =
+                                            numericCounted -
+                                            item.system_quantity;
+                                        return (
+                                            <tr key={item.id}>
+                                                <td className="px-3 py-2">
+                                                    <div className="font-semibold">
+                                                        {item.product_name}
+                                                    </div>
+                                                    <div className="font-mono text-[10px] text-muted-foreground">
+                                                        {item.product_sku} (
+                                                        {item.unit_code})
+                                                    </div>
+                                                </td>
+                                                <td className="px-3 py-2 text-right font-mono">
+                                                    {item.system_quantity}
+                                                </td>
+                                                <td className="px-3 py-2 text-right">
+                                                    {activeCount.status ===
+                                                        'in_progress' &&
+                                                    permissions.can_adjust_stock &&
+                                                    !is_read_only ? (
+                                                        <Input
+                                                            type="number"
+                                                            step="any"
+                                                            min="0"
+                                                            value={inputVal}
+                                                            onChange={(e) =>
+                                                                setCountInputs(
+                                                                    (prev) => ({
+                                                                        ...prev,
+                                                                        [item.product_id]:
+                                                                            {
+                                                                                quantity:
+                                                                                    e
+                                                                                        .target
+                                                                                        .value,
+                                                                                notes:
+                                                                                    prev[
+                                                                                        item
+                                                                                            .product_id
+                                                                                    ]
+                                                                                        ?.notes ||
+                                                                                    '',
+                                                                            },
+                                                                    }),
+                                                                )
+                                                            }
+                                                            className="ml-auto h-8 w-28 text-right font-mono"
+                                                        />
+                                                    ) : (
+                                                        <span className="font-mono font-semibold">
+                                                            {item.counted_quantity ??
+                                                                '—'}
+                                                        </span>
+                                                    )}
+                                                </td>
+                                                <td className="px-3 py-2 text-right font-mono font-semibold">
+                                                    <span
+                                                        className={
+                                                            diff > 0
+                                                                ? 'text-emerald-600'
+                                                                : diff < 0
+                                                                  ? 'text-destructive'
+                                                                  : 'text-muted-foreground'
+                                                        }
+                                                    >
+                                                        {diff > 0 ? '+' : ''}
+                                                        {diff.toFixed(2)}
+                                                    </span>
+                                                </td>
+                                            </tr>
+                                        );
+                                    })}
+                                </tbody>
+                            </table>
+                        )}
+                    </div>
+                    <DialogFooter className="border-t pt-2">
+                        <Button
+                            variant="outline"
+                            onClick={() => setCountDetailOpen(false)}
+                        >
+                            Cerrar
+                        </Button>
+                        {activeCount?.status === 'in_progress' &&
+                            permissions.can_adjust_stock &&
+                            !is_read_only && (
+                                <>
+                                    <Button
+                                        variant="secondary"
+                                        disabled={countSaving}
+                                        onClick={() => saveCountItems(false)}
+                                    >
+                                        Guardar Avance
+                                    </Button>
+                                    <Button
+                                        disabled={countSaving}
+                                        onClick={() => saveCountItems(true)}
+                                    >
+                                        {countSaving
+                                            ? 'Conciliando...'
+                                            : 'Conciliar y Cerrar Conteo'}
+                                    </Button>
+                                </>
+                            )}
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+
+            {/* Modal: Auditoría de Consistencia */}
+            <Dialog
+                open={consistencyModalOpen}
+                onOpenChange={setConsistencyModalOpen}
+            >
+                <DialogContent className="sm:max-w-lg">
+                    <DialogHeader>
+                        <DialogTitle className="flex items-center gap-2">
+                            <ShieldCheck className="h-5 w-5 text-emerald-600" />
+                            Consistencia de Movimientos y Kardex
+                        </DialogTitle>
+                        <DialogDescription>
+                            Verificación matemática de la cadena histórica de
+                            movimientos frente a los saldos actuales.
+                        </DialogDescription>
+                    </DialogHeader>
+                    {consistencyLoading ? (
+                        <div className="flex items-center justify-center gap-2 py-8 text-sm text-muted-foreground">
+                            <RefreshCw className="h-4 w-4 animate-spin" />
+                            Verificando integridad del Kardex...
+                        </div>
+                    ) : consistencyReport ? (
+                        <div className="space-y-3 text-sm">
+                            <div
+                                className={`rounded-md border p-3 ${
+                                    consistencyReport.is_consistent
+                                        ? 'border-emerald-300 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                        : 'border-destructive/50 bg-destructive/10 text-destructive'
+                                }`}
+                            >
+                                {consistencyReport.is_consistent
+                                    ? 'Inventario 100% consistente: todos los saldos coinciden con la suma cronológica del Kardex.'
+                                    : `Se detectaron ${consistencyReport.discrepancies.length} discrepancia(s) entre Kardex y saldos.`}
+                            </div>
+                            <div className="grid grid-cols-2 gap-2 text-xs text-muted-foreground">
+                                <div className="rounded border p-2">
+                                    Pares Producto/Almacén:{' '}
+                                    <strong className="text-foreground">
+                                        {consistencyReport.checked_pairs}
+                                    </strong>
+                                </div>
+                                <div className="rounded border p-2">
+                                    Movimientos auditados:{' '}
+                                    <strong className="text-foreground">
+                                        {consistencyReport.checked_movements}
+                                    </strong>
+                                </div>
+                            </div>
+                        </div>
+                    ) : null}
+                    <DialogFooter>
+                        <Button
+                            variant="outline"
+                            onClick={() => setConsistencyModalOpen(false)}
+                        >
+                            Cerrar
+                        </Button>
+                    </DialogFooter>
                 </DialogContent>
             </Dialog>
 
@@ -1261,9 +2428,24 @@ export default function InventoryIndex({
             <Dialog open={kardexModalOpen} onOpenChange={setKardexModalOpen}>
                 <DialogContent className="flex max-h-[90vh] flex-col sm:max-w-4xl">
                     <DialogHeader>
-                        <DialogTitle className="flex items-center gap-2">
-                            <History className="h-5 w-5 text-primary" />
-                            Kardex Físico Valorado
+                        <DialogTitle className="flex items-center justify-between gap-2">
+                            <span className="flex items-center gap-2">
+                                <History className="h-5 w-5 text-primary" />
+                                Kardex Físico Valorado
+                            </span>
+                            {kardexConsistency && (
+                                <Badge
+                                    className={
+                                        kardexConsistency.is_consistent
+                                            ? 'border-emerald-200 bg-emerald-600/15 text-emerald-700 dark:text-emerald-300'
+                                            : 'border-destructive bg-destructive/15 text-destructive'
+                                    }
+                                >
+                                    {kardexConsistency.is_consistent
+                                        ? 'Kardex Consistente'
+                                        : 'Discrepancia Detectada'}
+                                </Badge>
+                            )}
                         </DialogTitle>
                         <DialogDescription>
                             {selectedProductKardex ? (
@@ -1278,6 +2460,69 @@ export default function InventoryIndex({
                             )}
                         </DialogDescription>
                     </DialogHeader>
+
+                    {/* Kardex Filters */}
+                    {selectedProductKardex && (
+                        <div className="flex flex-wrap gap-2 pb-1">
+                            <select
+                                value={kardexWarehouseFilter}
+                                onChange={(e) => {
+                                    setKardexWarehouseFilter(e.target.value);
+                                    void fetchKardex(
+                                        selectedProductKardex.id,
+                                        e.target.value,
+                                        kardexTypeFilter,
+                                    );
+                                }}
+                                className="flex h-8 rounded-md border border-input bg-background px-2 text-xs"
+                            >
+                                <option value="all">Todos los Almacenes</option>
+                                {warehouses.map((w) => (
+                                    <option key={w.id} value={w.id}>
+                                        {w.name} ({w.code})
+                                    </option>
+                                ))}
+                            </select>
+
+                            <select
+                                value={kardexTypeFilter}
+                                onChange={(e) => {
+                                    setKardexTypeFilter(e.target.value);
+                                    void fetchKardex(
+                                        selectedProductKardex.id,
+                                        kardexWarehouseFilter,
+                                        e.target.value,
+                                    );
+                                }}
+                                className="flex h-8 rounded-md border border-input bg-background px-2 text-xs"
+                            >
+                                <option value="all">Todos los Tipos</option>
+                                <option value="initial">Saldo Inicial</option>
+                                <option value="purchase">Compras</option>
+                                <option value="sale">Ventas</option>
+                                <option value="adjustment_in">
+                                    Ajuste (+)
+                                </option>
+                                <option value="adjustment_out">
+                                    Ajuste (-)
+                                </option>
+                                <option value="return_in">
+                                    Devolución Cliente (+)
+                                </option>
+                                <option value="return_out">
+                                    Devolución Proveedor (-)
+                                </option>
+                                <option value="count_in">Conteo (+)</option>
+                                <option value="count_out">Conteo (-)</option>
+                                <option value="transfer_in">
+                                    Transferencia (+)
+                                </option>
+                                <option value="transfer_out">
+                                    Transferencia (-)
+                                </option>
+                            </select>
+                        </div>
+                    )}
 
                     <div className="flex-1 overflow-y-auto pr-1">
                         {kardexLoading ? (
@@ -1402,8 +2647,8 @@ export default function InventoryIndex({
                             </div>
                         ) : (
                             <div className="py-12 text-center text-sm text-muted-foreground">
-                                Este producto aún no registra movimientos en el
-                                Kardex.
+                                No se encontraron movimientos en el Kardex para
+                                los filtros seleccionados.
                             </div>
                         )}
                     </div>
@@ -1507,7 +2752,7 @@ export default function InventoryIndex({
                             />
                             <Label
                                 htmlFor="warehouse_default"
-                                className="cursor-pointer text-sm leading-none font-medium peer-disabled:cursor-not-allowed peer-disabled:opacity-70"
+                                className="cursor-pointer text-sm leading-none font-medium"
                             >
                                 Marcar como almacén predeterminado para ventas y
                                 compras

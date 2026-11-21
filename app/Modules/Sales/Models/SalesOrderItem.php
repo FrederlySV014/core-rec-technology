@@ -15,8 +15,11 @@ use Illuminate\Support\Carbon;
  * @property int $unit_of_measure_id
  * @property string $product_sku
  * @property string $product_name
+ * @property string $tax_classification
  * @property string $quantity
  * @property string $unit_price
+ * @property string $discount_percent
+ * @property string $discount_amount
  * @property string $subtotal
  * @property string $tax_amount
  * @property string $total_amount
@@ -46,8 +49,11 @@ class SalesOrderItem extends TenantModel
         'unit_of_measure_id',
         'product_sku',
         'product_name',
+        'tax_classification',
         'quantity',
         'unit_price',
+        'discount_percent',
+        'discount_amount',
         'subtotal',
         'tax_amount',
         'total_amount',
@@ -66,6 +72,8 @@ class SalesOrderItem extends TenantModel
             'unit_of_measure_id' => 'integer',
             'quantity' => 'decimal:4',
             'unit_price' => 'decimal:4',
+            'discount_percent' => 'decimal:4',
+            'discount_amount' => 'decimal:4',
             'subtotal' => 'decimal:4',
             'tax_amount' => 'decimal:4',
             'total_amount' => 'decimal:4',

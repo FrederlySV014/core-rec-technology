@@ -101,6 +101,7 @@ interface SalesOrderSummary {
         name: string;
     } | null;
     currency_code: string;
+    discount_amount?: number;
     subtotal: number;
     tax_amount: number;
     total_amount: number;
@@ -108,8 +109,26 @@ interface SalesOrderSummary {
     payment_method_label: string;
     status: string;
     status_label: string;
+    stock_deducted?: boolean;
     items_count: number;
     notes: string | null;
+    created_at: string;
+}
+
+interface SalesQuoteSummary {
+    id: number;
+    quote_number: string;
+    customer: { id: number; name: string } | null;
+    warehouse: { id: number; name: string; code: string };
+    currency_code: string;
+    valid_until: string | null;
+    discount_amount: number;
+    subtotal: number;
+    tax_amount: number;
+    total_amount: number;
+    status: string;
+    status_label: string;
+    items_count: number;
     created_at: string;
 }
 
@@ -129,6 +148,7 @@ interface SalesProps {
         slug: string;
     };
     orders: SalesOrderSummary[];
+    quotes?: SalesQuoteSummary[];
     products: PosProduct[];
     warehouses: WarehouseOption[];
     customers: CustomerOption[];
@@ -138,6 +158,7 @@ interface SalesProps {
         today_count: number;
         month_total: number;
         total_orders: number;
+        quotes_count?: number;
     };
     filters: {
         search: string;
@@ -147,6 +168,7 @@ interface SalesProps {
     };
     permissions: {
         can_create_order: boolean;
+        can_cancel_order?: boolean;
         can_manage_customers: boolean;
     };
     is_read_only?: boolean;
@@ -192,6 +214,7 @@ interface OrderReceiptDetail {
 export default function SalesIndex({
     company,
     orders,
+    quotes = [],
     products,
     warehouses,
     customers,
@@ -201,7 +224,16 @@ export default function SalesIndex({
     permissions,
     is_read_only = false,
 }: SalesProps) {
-    const [activeTab, setActiveTab] = useState<'pos' | 'history'>('pos');
+    const [activeTab, setActiveTab] = useState<'pos' | 'history' | 'quotes'>(
+        'pos',
+    );
+    const [discountType, setDiscountType] = useState<
+        'none' | 'percentage' | 'fixed'
+    >('none');
+    const [discountValue, setDiscountValue] = useState<string>('0');
+    const [operationMode, setOperationMode] = useState<
+        'direct_sale' | 'draft' | 'quote' | 'sales_note'
+    >('direct_sale');
 
     // POS State
     const defaultWh = warehouses.find((w) => w.is_default) || warehouses[0];
@@ -435,15 +467,43 @@ export default function SalesIndex({
     const clearCart = () => {
         setCart([]);
         setOrderNotes('');
+        setDiscountType('none');
+        setDiscountValue('0');
     };
 
-    // Cart Totals
+    // Cart Totals (including global discount preview)
     const cartTotals = useMemo(() => {
-        const subtotal = cart.reduce((acc, item) => acc + item.subtotal, 0);
-        const tax = cart.reduce((acc, item) => acc + item.tax_amount, 0);
-        const total = cart.reduce((acc, item) => acc + item.total_amount, 0);
-        return { subtotal, tax, total };
-    }, [cart]);
+        const grossSubtotal = cart.reduce(
+            (acc, item) => acc + item.subtotal,
+            0,
+        );
+        const grossTax = cart.reduce((acc, item) => acc + item.tax_amount, 0);
+        const grossTotal = cart.reduce(
+            (acc, item) => acc + item.total_amount,
+            0,
+        );
+        const discNum = Math.max(0, Number(discountValue) || 0);
+        const discount =
+            discountType === 'percentage'
+                ? Math.min(
+                      grossTotal,
+                      grossTotal * (Math.min(100, discNum) / 100),
+                  )
+                : discountType === 'fixed'
+                  ? Math.min(grossTotal, discNum)
+                  : 0;
+        const factor =
+            grossTotal > 0
+                ? Math.max(0, (grossTotal - discount) / grossTotal)
+                : 1;
+
+        return {
+            discount,
+            subtotal: grossSubtotal * factor,
+            tax: grossTax * factor,
+            total: Math.max(0, grossTotal - discount),
+        };
+    }, [cart, discountType, discountValue]);
 
     // Filtered POS products
     const filteredPosProducts = useMemo(() => {
@@ -476,6 +536,9 @@ export default function SalesIndex({
                 ? String(selectedPriceListId)
                 : '',
             payment_method: paymentMethod,
+            order_mode: operationMode === 'quote' ? 'draft' : operationMode,
+            discount_type: discountType,
+            discount_value: Number(discountValue) || 0,
             notes: orderNotes,
             items: cart.map((item) => ({
                 product_id: item.product.id,
@@ -484,19 +547,27 @@ export default function SalesIndex({
             })),
         };
 
-        saleForm.setData(payload);
+        const targetUrl =
+            operationMode === 'quote'
+                ? `/app/${company.slug}/sales/quotes`
+                : operationMode === 'sales_note'
+                  ? `/app/${company.slug}/sales/notes`
+                  : `/app/${company.slug}/sales`;
+
         saleForm.transform(() => payload);
 
-        saleForm.post(`/app/${company.slug}/sales`, {
+        saleForm.post(targetUrl, {
             preserveScroll: true,
             onSuccess: (page) => {
-                // Read flash or props to show receipt
                 clearCart();
-                // Optionally open latest order receipt
+                if (operationMode === 'quote') {
+                    setActiveTab('quotes');
+                    return;
+                }
                 const latestOrder = (
                     page.props.orders as SalesOrderSummary[] | undefined
                 )?.[0];
-                if (latestOrder) {
+                if (latestOrder && operationMode === 'direct_sale') {
                     void openReceipt(latestOrder.id);
                 }
             },
@@ -626,7 +697,17 @@ export default function SalesIndex({
                             className="h-8 gap-1.5 text-xs"
                         >
                             <Receipt className="h-3.5 w-3.5" />
-                            Historial de Ventas ({orders.length})
+                            Ventas y Pedidos ({orders.length})
+                        </Button>
+                        <Button
+                            variant={
+                                activeTab === 'quotes' ? 'default' : 'ghost'
+                            }
+                            size="sm"
+                            onClick={() => setActiveTab('quotes')}
+                            className="h-8 gap-1.5 text-xs"
+                        >
+                            Cotizaciones ({quotes.length})
                         </Button>
                     </div>
                 </div>
@@ -1122,6 +1203,74 @@ export default function SalesIndex({
                                             </div>
                                         </div>
 
+                                        {/* Discount & Operation Mode Controls */}
+                                        <div className="grid grid-cols-3 gap-2">
+                                            <select
+                                                value={operationMode}
+                                                onChange={(e) =>
+                                                    setOperationMode(
+                                                        e.target.value as
+                                                            | 'direct_sale'
+                                                            | 'draft'
+                                                            | 'quote'
+                                                            | 'sales_note',
+                                                    )
+                                                }
+                                                className="flex h-8 rounded-md border border-input bg-background px-2 text-xs"
+                                            >
+                                                <option value="direct_sale">
+                                                    Venta Directa
+                                                </option>
+                                                <option value="sales_note">
+                                                    Nota de Venta
+                                                </option>
+                                                <option value="draft">
+                                                    Pedido (Borrador)
+                                                </option>
+                                                <option value="quote">
+                                                    Cotización
+                                                </option>
+                                            </select>
+                                            <select
+                                                value={discountType}
+                                                onChange={(e) =>
+                                                    setDiscountType(
+                                                        e.target.value as
+                                                            | 'none'
+                                                            | 'percentage'
+                                                            | 'fixed',
+                                                    )
+                                                }
+                                                className="flex h-8 rounded-md border border-input bg-background px-2 text-xs"
+                                            >
+                                                <option value="none">
+                                                    Sin Desc.
+                                                </option>
+                                                <option value="percentage">
+                                                    Desc. %
+                                                </option>
+                                                <option value="fixed">
+                                                    Desc. S/
+                                                </option>
+                                            </select>
+                                            <Input
+                                                type="number"
+                                                min="0"
+                                                step="0.01"
+                                                disabled={
+                                                    discountType === 'none'
+                                                }
+                                                value={discountValue}
+                                                onChange={(e) =>
+                                                    setDiscountValue(
+                                                        e.target.value,
+                                                    )
+                                                }
+                                                placeholder="0.00"
+                                                className="h-8 text-xs"
+                                            />
+                                        </div>
+
                                         <InputError
                                             message={saleForm.errors.items}
                                         />
@@ -1140,8 +1289,12 @@ export default function SalesIndex({
                                         >
                                             <CheckCircle2 className="h-5 w-5" />
                                             {saleForm.processing
-                                                ? 'Procesando Venta...'
-                                                : 'Completar y Emitir Venta'}
+                                                ? 'Procesando...'
+                                                : operationMode === 'quote'
+                                                  ? 'Emitir Cotización'
+                                                  : operationMode === 'draft'
+                                                    ? 'Guardar Pedido (Borrador)'
+                                                    : 'Completar y Emitir Venta'}
                                         </Button>
                                     </div>
                                 </CardContent>
@@ -1365,19 +1518,88 @@ export default function SalesIndex({
                                                         </Badge>
                                                     </td>
                                                     <td className="px-4 py-3 text-center">
-                                                        <Button
-                                                            variant="outline"
-                                                            size="sm"
-                                                            onClick={() =>
-                                                                openReceipt(
-                                                                    o.id,
-                                                                )
-                                                            }
-                                                            className="h-8 gap-1 text-xs"
-                                                        >
-                                                            <Receipt className="h-3.5 w-3.5" />
-                                                            Comprobante
-                                                        </Button>
+                                                        <div className="flex flex-wrap items-center justify-center gap-1">
+                                                            <Button
+                                                                variant="outline"
+                                                                size="sm"
+                                                                onClick={() =>
+                                                                    openReceipt(
+                                                                        o.id,
+                                                                    )
+                                                                }
+                                                                className="h-8 gap-1 text-xs"
+                                                            >
+                                                                <Receipt className="h-3.5 w-3.5" />
+                                                                Ver
+                                                            </Button>
+                                                            {o.status ===
+                                                                'draft' &&
+                                                                permissions.can_create_order &&
+                                                                !is_read_only && (
+                                                                    <Button
+                                                                        size="sm"
+                                                                        className="h-8 text-xs"
+                                                                        onClick={() =>
+                                                                            router.post(
+                                                                                `/app/${company.slug}/sales/${o.id}/confirm`,
+                                                                                {},
+                                                                                {
+                                                                                    preserveScroll: true,
+                                                                                },
+                                                                            )
+                                                                        }
+                                                                    >
+                                                                        Confirmar
+                                                                    </Button>
+                                                                )}
+                                                            {o.status ===
+                                                                'confirmed' &&
+                                                                permissions.can_create_order &&
+                                                                !is_read_only && (
+                                                                    <Button
+                                                                        size="sm"
+                                                                        className="h-8 text-xs"
+                                                                        onClick={() =>
+                                                                            router.post(
+                                                                                `/app/${company.slug}/sales/${o.id}/complete`,
+                                                                                {},
+                                                                                {
+                                                                                    preserveScroll: true,
+                                                                                },
+                                                                            )
+                                                                        }
+                                                                    >
+                                                                        Completar
+                                                                    </Button>
+                                                                )}
+                                                            {o.status !==
+                                                                'cancelled' &&
+                                                                permissions.can_cancel_order &&
+                                                                !is_read_only && (
+                                                                    <Button
+                                                                        variant="ghost"
+                                                                        size="sm"
+                                                                        className="h-8 text-xs text-destructive"
+                                                                        onClick={() => {
+                                                                            if (
+                                                                                confirm(
+                                                                                    `¿Anular ${o.order_number}? Si ya descontó stock, se revertirá al Kardex.`,
+                                                                                )
+                                                                            ) {
+                                                                                router.post(
+                                                                                    `/app/${company.slug}/sales/${o.id}/cancel`,
+                                                                                    {},
+                                                                                    {
+                                                                                        preserveScroll: true,
+                                                                                    },
+                                                                                );
+                                                                            }
+                                                                        }}
+                                                                    >
+                                                                        Anular
+                                                                    </Button>
+                                                                )}
+                                                        </div>
                                                     </td>
                                                 </tr>
                                             ))
@@ -1395,6 +1617,119 @@ export default function SalesIndex({
                                     </tbody>
                                 </table>
                             </div>
+                        </div>
+                    </div>
+                )}
+
+                {/* TAB 3: COTIZACIONES DE VENTA */}
+                {activeTab === 'quotes' && (
+                    <div className="rounded-md border bg-card">
+                        <div className="overflow-x-auto">
+                            <table className="w-full text-left text-sm">
+                                <thead className="border-b bg-muted/40 text-xs font-semibold text-muted-foreground uppercase">
+                                    <tr>
+                                        <th className="px-4 py-3">
+                                            N° Cotización
+                                        </th>
+                                        <th className="px-4 py-3">Cliente</th>
+                                        <th className="px-4 py-3">Sede</th>
+                                        <th className="px-4 py-3 text-right">
+                                            Total
+                                        </th>
+                                        <th className="px-4 py-3 text-center">
+                                            Estado
+                                        </th>
+                                        <th className="px-4 py-3 text-center">
+                                            Acciones
+                                        </th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y">
+                                    {quotes.length > 0 ? (
+                                        quotes.map((q) => (
+                                            <tr
+                                                key={q.id}
+                                                className="hover:bg-muted/30"
+                                            >
+                                                <td className="px-4 py-3 font-mono font-bold">
+                                                    {q.quote_number}
+                                                </td>
+                                                <td className="px-4 py-3 text-xs">
+                                                    {q.customer?.name ||
+                                                        'Clientes Varios'}
+                                                </td>
+                                                <td className="px-4 py-3 text-xs text-muted-foreground">
+                                                    {q.warehouse.name}
+                                                </td>
+                                                <td className="px-4 py-3 text-right font-mono font-semibold">
+                                                    {q.currency_code}{' '}
+                                                    {q.total_amount.toFixed(2)}
+                                                </td>
+                                                <td className="px-4 py-3 text-center">
+                                                    <Badge variant="outline">
+                                                        {q.status_label}
+                                                    </Badge>
+                                                </td>
+                                                <td className="px-4 py-3 text-center">
+                                                    {q.status !== 'converted' &&
+                                                        permissions.can_create_order &&
+                                                        !is_read_only && (
+                                                            <div className="flex justify-center gap-1.5">
+                                                                <Button
+                                                                    variant="outline"
+                                                                    size="sm"
+                                                                    className="h-8 text-xs"
+                                                                    onClick={() =>
+                                                                        router.post(
+                                                                            `/app/${company.slug}/sales/quotes/${q.id}/convert`,
+                                                                            {
+                                                                                order_mode:
+                                                                                    'draft',
+                                                                            },
+                                                                            {
+                                                                                preserveScroll: true,
+                                                                            },
+                                                                        )
+                                                                    }
+                                                                >
+                                                                    A Pedido
+                                                                </Button>
+                                                                <Button
+                                                                    size="sm"
+                                                                    className="h-8 text-xs"
+                                                                    onClick={() =>
+                                                                        router.post(
+                                                                            `/app/${company.slug}/sales/quotes/${q.id}/convert`,
+                                                                            {
+                                                                                order_mode:
+                                                                                    'direct_sale',
+                                                                            },
+                                                                            {
+                                                                                preserveScroll: true,
+                                                                            },
+                                                                        )
+                                                                    }
+                                                                >
+                                                                    A Venta
+                                                                </Button>
+                                                            </div>
+                                                        )}
+                                                </td>
+                                            </tr>
+                                        ))
+                                    ) : (
+                                        <tr>
+                                            <td
+                                                colSpan={6}
+                                                className="py-8 text-center text-muted-foreground"
+                                            >
+                                                No hay cotizaciones de venta
+                                                registradas.
+                                            </td>
+                                        </tr>
+                                    )}
+                                </tbody>
+                            </table>
                         </div>
                     </div>
                 )}

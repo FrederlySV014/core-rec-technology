@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Middleware\AuthenticateStorefrontApiKey;
 use App\Http\Middleware\AuthorizeCompanyPermission;
 use App\Http\Middleware\AuthorizePlatformPermission;
 use App\Http\Middleware\EnsurePrivilegedUserHasTwoFactorEnabled;
@@ -18,6 +19,7 @@ use Illuminate\Session\Middleware\AuthenticateSession;
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
         web: __DIR__.'/../routes/web.php',
+        api: __DIR__.'/../routes/api.php',
         commands: __DIR__.'/../routes/console.php',
         health: '/up',
     )
@@ -38,6 +40,7 @@ return Application::configure(basePath: dirname(__DIR__))
             'platform.can' => AuthorizePlatformPermission::class,
             'privileged.2fa' => EnsurePrivilegedUserHasTwoFactorEnabled::class,
             'tenant.connection' => EstablishTenantConnection::class,
+            'storefront.auth' => AuthenticateStorefrontApiKey::class,
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
