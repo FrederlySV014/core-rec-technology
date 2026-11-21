@@ -153,7 +153,7 @@ export default function AcceptInvitation({
                             disabled={acceptForm.processing}
                         >
                             <CheckCircle2 className="h-4 w-4" />
-                            Aceptar invitación y entrar al ERP
+                            Aceptar invitación y entrar al Sistema Comercial
                         </Button>
                     </form>
                 )}

@@ -78,8 +78,8 @@ export default function PlatformStaffIndex({
 }: Props) {
     setLayoutProps({
         breadcrumbs: [
-            { title: 'Plataforma', href: '/platform/staff' },
-            { title: 'Personal SaaS', href: '/platform/staff' },
+            { title: 'Core Administrativo', href: '/platform/staff' },
+            { title: 'Personal del Core', href: '/platform/staff' },
         ],
     });
 
@@ -150,13 +150,13 @@ export default function PlatformStaffIndex({
 
     return (
         <>
-            <Head title="Personal de Plataforma SaaS" />
+            <Head title="Personal del Core Administrativo" />
 
             <div className="flex h-full flex-1 flex-col gap-6 p-6">
                 <div className="flex flex-col items-start justify-between gap-4 sm:flex-row sm:items-center">
                     <div>
                         <h1 className="text-2xl font-bold tracking-tight">
-                            Personal de Plataforma SaaS
+                            Personal del Core Administrativo
                         </h1>
                         <p className="text-sm text-muted-foreground">
                             Administración de operadores, asignación de roles de
@@ -182,12 +182,12 @@ export default function PlatformStaffIndex({
                                 >
                                     <DialogHeader>
                                         <DialogTitle>
-                                            Incorporar Operador de Plataforma
+                                            Incorporar Operador del Core
                                         </DialogTitle>
                                         <DialogDescription>
                                             Asigne roles administrativos a un
                                             usuario nuevo o existente para
-                                            operar el SaaS.
+                                            operar el Core Administrativo.
                                         </DialogDescription>
                                     </DialogHeader>
 
@@ -346,7 +346,7 @@ export default function PlatformStaffIndex({
                                                 className="gap-1"
                                             >
                                                 <ShieldAlert className="h-3 w-3" />
-                                                Acceso SaaS Suspendido
+                                                Acceso al Core Suspendido
                                             </Badge>
                                         ) : (
                                             <Badge

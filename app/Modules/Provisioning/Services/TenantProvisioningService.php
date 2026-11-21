@@ -241,10 +241,102 @@ class TenantProvisioningService
 
     /**
      * Retry a failed or incomplete provisioning process.
+     *
+     * @throws ProvisioningException
+     * @throws Throwable
      */
     public function retry(Company $company, ?User $actor = null, bool $force = false): CompanyDatabaseConnection
     {
         return $this->provision($company, $actor, isRetry: true, force: $force);
+    }
+
+    /**
+     * Execute commercial (tenant) migrations on an already-provisioned company database
+     * using DDL migration credentials and re-enforce least-privilege DML rules.
+     *
+     * @throws ProvisioningException
+     * @throws Throwable
+     */
+    public function migrateTenantDatabase(Company $company, ?User $actor = null): void
+    {
+        $connectionConfig = $company->databaseConnection;
+        if (! $connectionConfig) {
+            throw new ProvisioningException("La empresa [{$company->legal_name}] no posee configuración de conexión comercial.");
+        }
+
+        if ($company->technical_provisioning_status !== ProvisioningStatus::Ready) {
+            throw new ProvisioningException("La empresa [{$company->legal_name}] debe encontrarse en estado 'Ready' antes de ejecutar migraciones incrementales (estado actual: {$company->technical_provisioning_status->value}).");
+        }
+
+        $this->acquireOperationLock($company);
+        $startedAt = now();
+        $runnerConnection = 'tenant_migration_runner';
+
+        try {
+            $this->configureDynamicConnection($runnerConnection, [
+                'driver' => 'pgsql',
+                'host' => $connectionConfig->host,
+                'port' => $connectionConfig->port,
+                'database' => $connectionConfig->database,
+                'username' => $connectionConfig->migration_username,
+                'password' => $connectionConfig->migration_password,
+                'schema' => $connectionConfig->schema ?: 'public',
+                'sslmode' => 'prefer',
+            ]);
+
+            $identityRow = DB::connection($runnerConnection)
+                ->table('tenant_identity')
+                ->where('company_id', $company->id)
+                ->first();
+
+            if (! $identityRow) {
+                throw new ProvisioningException("Fallo de seguridad: la base de datos [{$connectionConfig->database}] no coincide con el tenant_identity de la empresa ID [{$company->id}].");
+            }
+
+            $this->runTenantMigrations($runnerConnection);
+
+            $dbPdo = $this->getDatabaseAdminPdo($connectionConfig->database);
+            $this->grantErpPrivileges($dbPdo, $connectionConfig->app_username);
+
+            $this->recordLog(
+                $company,
+                ProvisioningStage::RunMigrations,
+                ProvisioningStatus::Ready,
+                [
+                    'migrations_path' => 'database/migrations/tenant',
+                    'operation' => 'incremental_migrate',
+                ],
+                null,
+                $actor,
+                $startedAt
+            );
+
+            $this->audit($company, $actor, 'tenant.migrations_executed', [
+                'database' => $connectionConfig->database,
+            ]);
+        } catch (ProvisioningException $e) {
+            throw $e;
+        } catch (Throwable $e) {
+            $sanitizedMessage = $this->sanitizeErrorMessage($e->getMessage());
+
+            $this->recordLog(
+                $company,
+                ProvisioningStage::RunMigrations,
+                ProvisioningStatus::Failed,
+                ['operation' => 'incremental_migrate'],
+                $sanitizedMessage,
+                $actor,
+                $startedAt
+            );
+
+            throw ProvisioningException::sanitized(
+                "Error al ejecutar migraciones comerciales: {$sanitizedMessage}",
+                $e
+            );
+        } finally {
+            DB::purge($runnerConnection);
+            $this->releaseOperationLock($company);
+        }
     }
 
     /**
@@ -803,7 +895,22 @@ class TenantProvisioningService
      */
     public function grantErpPrivileges(PDO $dbPdo, string $appUsername): void
     {
-        $erpTables = ['categories', 'units_of_measure', 'products'];
+        $erpTables = [
+            'categories',
+            'units_of_measure',
+            'products',
+            'brands',
+            'price_lists',
+            'product_prices',
+            'product_images',
+            'product_presentations',
+            'warehouses',
+            'product_stocks',
+            'stock_movements',
+            'customers',
+            'sales_orders',
+            'sales_order_items',
+        ];
 
         foreach ($erpTables as $table) {
             $stmt = $dbPdo->prepare("SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = :tbl");

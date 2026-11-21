@@ -35,7 +35,7 @@ El catálogo opera directamente sobre la base de datos comercial independiente d
     - La tabla de control `migrations` se crea y actualiza dentro de la base comercial correspondiente con las credenciales de migración.
 - **Preservación de Datos:** Se verificó que `tenant:migrate` conserva intactos los datos preexistentes en tablas comerciales tanto en bases recién creadas como en bases ya en producción.
 
-### 2.3 Privilegios Limitados al ERP
+### 2.3 Privilegios Limitados al Sistema Comercial
 
 - **Concesión Restrictiva:** Se eliminó cualquier concesión masiva (`ON ALL TABLES IN SCHEMA public`).
 - **Lista Blanca de Tablas:** En `TenantProvisioningService::grantErpPrivileges()`, los privilegios para `rec_app_{id}` se restringen estrictamente a:
@@ -150,7 +150,7 @@ CREATE UNIQUE INDEX products_barcode_unique ON public.products (barcode) WHERE b
 - **Detalle de Bloques Comprobados:**
     1. _Permisos Explícitos:_ Bloqueo con HTTP 403 al intentar crear categorías o unidades teniendo únicamente `inventory.products.manage`.
     2. _Conexión Efectiva de Migraciones:_ Migraciones comerciales aplicadas sin contaminar conexiones centrales en bases nuevas y preexistentes.
-    3. _Privilegios Limitados al ERP:_ Concesión restrictiva DML a `rec_app_{id}` y comprobación de que tablas ajenas al ERP no reciben privilegios.
+    3. _Privilegios Limitados al Sistema Comercial:_ Concesión restrictiva DML a `rec_app_{id}` y comprobación de que tablas ajenas al Sistema Comercial no reciben privilegios.
     4. _Referencias Inactivas:_ Edición permitida conservando categoría inactiva histórica; rechazo (HTTP 422) ante nuevas asociaciones inactivas.
     5. _Idempotencia de Estado:_ Peticiones PATCH consecutivas conservan el valor booleano sin oscilación. Bloqueo (HTTP 403) bajo licencia en gracia.
     6. _Normalización de Unidades:_ Códigos en mayúsculas, espacios eliminados y unicidad por base comercial.

@@ -8,8 +8,10 @@ use App\Modules\Licensing\Enums\LicenseAdministrativeStatus;
 use App\Modules\Licensing\Enums\LicenseValidityStatus;
 use App\Modules\Licensing\Exceptions\LicenseOverlapException;
 use App\Modules\Licensing\Models\License;
+use App\Modules\Licensing\Models\Module;
 use Carbon\CarbonInterface;
 use Illuminate\Support\Carbon;
+use Illuminate\Validation\ValidationException;
 
 class LicenseResolverService
 {
@@ -158,5 +160,87 @@ class LicenseResolverService
     public function isModuleEnabled(Company $company, string $moduleSlug, ?CarbonInterface $at = null): bool
     {
         return $this->resolveEffectiveLicense($company, $at)->isModuleEnabled($moduleSlug);
+    }
+
+    /**
+     * Resolve the temporal validity status of a single license instance at a given timestamp.
+     */
+    public function resolveLicenseValidityAt(License $license, ?CarbonInterface $at = null): LicenseValidityStatus
+    {
+        if ($license->administrative_status !== LicenseAdministrativeStatus::Active) {
+            return LicenseValidityStatus::None;
+        }
+
+        $targetTime = $at !== null ? Carbon::instance($at) : Carbon::now();
+        $start = Carbon::instance($license->starts_at);
+        $expiry = $license->expires_at !== null ? Carbon::instance($license->expires_at) : null;
+        $effectiveEnd = $license->effectiveEndsAt();
+
+        if ($targetTime->lessThan($start)) {
+            return LicenseValidityStatus::Future;
+        }
+
+        if ($effectiveEnd !== null && $targetTime->greaterThanOrEqualTo($effectiveEnd)) {
+            return LicenseValidityStatus::Expired;
+        }
+
+        if ($expiry === null || $targetTime->lessThan($expiry)) {
+            return LicenseValidityStatus::Active;
+        }
+
+        return LicenseValidityStatus::GracePeriod;
+    }
+
+    /**
+     * Validate that all selected modules exist, are active in the central catalog,
+     * include all active core modules, and satisfy their module_dependencies graph.
+     *
+     * @param  array<int, int|string>  $moduleIds
+     * @return list<int>
+     *
+     * @throws ValidationException
+     */
+    public function validateModuleDependencies(array $moduleIds): array
+    {
+        $selectedIds = array_values(array_unique(array_map('intval', $moduleIds)));
+
+        $allModules = Module::with('dependencies')->get()->keyBy('id');
+
+        $coreModuleIds = $allModules
+            ->filter(fn (Module $module): bool => $module->is_core && $module->status === 'active')
+            ->keys()
+            ->map(fn ($id): int => (int) $id)
+            ->values()
+            ->all();
+
+        /** @var list<int> $resolvedIds */
+        $resolvedIds = array_values(array_unique(array_merge($coreModuleIds, $selectedIds)));
+
+        foreach ($resolvedIds as $moduleId) {
+            /** @var Module|null $module */
+            $module = $allModules->get($moduleId);
+
+            if (! $module) {
+                throw ValidationException::withMessages([
+                    'module_ids' => "El módulo seleccionado (#{$moduleId}) no existe en el catálogo central.",
+                ]);
+            }
+
+            if ($module->status !== 'active') {
+                throw ValidationException::withMessages([
+                    'module_ids' => "El módulo '{$module->name}' se encuentra inactivo en el catálogo SaaS y no puede asignarse a una licencia.",
+                ]);
+            }
+
+            foreach ($module->dependencies as $dependency) {
+                if (! in_array((int) $dependency->id, $resolvedIds, true)) {
+                    throw ValidationException::withMessages([
+                        'module_ids' => "El módulo '{$module->name}' requiere habilitar también el módulo '{$dependency->name}' ({$dependency->slug}).",
+                    ]);
+                }
+            }
+        }
+
+        return $resolvedIds;
     }
 }

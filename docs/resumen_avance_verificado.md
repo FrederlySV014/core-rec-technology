@@ -1,6 +1,6 @@
 # Resumen de Avance Verificado del Software
 
-**Fecha de Revisión:** 17 de Octubre de 2026 (Zona Horaria Local: UTC-5)  
+**Fecha de Revisión:** 1 de Noviembre de 2026 (Zona Horaria Local: UTC-5)  
 **Proyecto:** Sistema Web de Gestión Comercial Multiempresa (Rec Technology)  
 **Entorno de Comprobación:** Monolito modular con base central y bases comerciales independientes en PostgreSQL 16.
 
@@ -37,12 +37,87 @@
 - **Limpieza de Conexión:** Desconexión, purga de Laravel y blanqueo de credenciales en memoria tanto en bloques `finally` como en el método `terminate()`.
 - **Protección Cruzada de Modelos:** `TenantModel` y `TenantBuilder` rastrean inmutablemente el `$boundCompanyId` y arrojan `TenantContextException` ante cualquier intento de ejecutar consultas o mutaciones fuera del tenant de origen.
 
-### D. Catálogo Básico de Productos (ERP Comercial)
+### D. Catálogo Básico de Productos (Sistema de Gestión Comercial)
 
 - **Entidades Comerciales:** Categorías (`categories`), unidades de medida internas (`units_of_measure`, código normalizado en mayúsculas, control de decimales) y productos simples (`products`, SKU único por empresa, nombre, descripción y código de barras opcional con índice parcial único).
 - **Migraciones Comerciales:** Migraciones dinámicas aplicadas mediante `php artisan tenant:migrate {company}` con usuario DDL `rec_mig_{id}`, preservando registros existentes y asegurando privilegios mínimos DML para la aplicación.
 - **Permisos Explícitos:** Separación estricta entre `inventory.products.view`, `inventory.products.manage`, `inventory.categories.manage` e `inventory.units.manage`.
 - **Interfaz SPA (Inertia v3 / React 19):** Pantalla en `/app/{company:slug}/catalog` con pestañas dinámicas, modales accesibles de creación/edición, filtros reactivos por texto y estado, advertencia contextual explicativa al conservar categorías inactivas históricas y visualización restringida en modo solo lectura para perfiles de auditoría.
+
+### E. Gobernanza Central de Empresas y Aprovisionamiento en UI (Fase 8)
+
+- **Gestión de Empresas (`PlatformCompanyService` y `PlatformCompanyController`):** Alta, edición y cambio de estado administrativo (`active`, `suspended`, `cancelled`, `pending`) en `/platform/companies` con auditoría completa en `CentralAuditLog`.
+- **Materialización Automática de Plantillas de Roles:** Al registrar una empresa nueva se clonan automáticamente las plantillas de `role_templates` (`company_owner`, `company_admin`, `sales_cashier`, `warehouse_keeper`) hacia `company_roles` y se asigna opcionalmente la membresía titular (`is_owner = true`).
+- **Operación de Infraestructura PostgreSQL desde el Navegador:** Panel interactivo en `/platform/companies` para aprovisionar bases comerciales, reintentar con opción `--force`, ejecutar migraciones comerciales incrementales (`POST /platform/companies/{company}/provision/migrate`) e inspeccionar el historial de `ProvisioningLog`.
+
+### F. Gestión Central de Licencias, Renovaciones y Catálogo de Módulos (Fase 9)
+
+- **Ciclo de Vida de Contratos (`PlatformLicenseService` y `PlatformLicenseController`):** Emisión, renovación sin solapamiento (truncamiento automático del periodo de gracia previo con `adjustPreviousGracePeriodForRenewal`), edición con recálculo automático de `effective_ends_at` y cambio de estado administrativo en `/platform/licenses`.
+- **Validación del Grafo de Dependencias de Módulos (`validateModuleDependencies`):** Garantiza que toda licencia incluya los módulos `is_core` activos (`core_commercial`) y cumpla las dependencias declaradas en `module_dependencies` tanto en backend como en cascada interactiva en el frontend.
+- **Gobierno del Catálogo Maestro de Módulos:** Activación/desactivación global de módulos comerciales (`PATCH /platform/modules/{module}/status`) protegiendo módulos núcleo y módulos con dependientes activos.
+
+### G. Bitácora de Auditoría Central y Navegación Contextual (Fase 10)
+
+- **Bitácora de Auditoría Central (`/platform/audit`):** Consulta paginada de `central_audit_logs` con filtros por categoría (`platform.*`, `tenant.*`, `company.*`, `auth.*`), empresa (`company_id`) y texto libre, más modal de inspección forense (`old_values` vs `new_values`, actor, empresa e IP).
+- **Navegación Contextual (`HandleInertiaRequests` y `AppSidebar`):** Compartición perezosa de `auth.platform` y `auth.currentCompany` que renderiza dinámicamente en el menú lateral las secciones del Core Administrativo Central y del Espacio Comercial Activo según los permisos y módulos vigentes.
+
+### H. Modelo Económico del Core Administrativo, Planes Tarifarios y Cobranza B2B (Fase 11)
+
+- **Catálogo de Planes de Suscripción (`SubscriptionPlan` y `subscription_plan_modules`):** Plantillas comerciales con ciclo de cobro (`monthly`, `annual`, `one_time`, `custom`), precio base, moneda (`PEN` / `USD`), cupos sugeridos de asientos y sucursales, días de gracia y módulos preconfigurados con validación automática de dependencias.
+- **Valorización de Contratos e Ingresos Recurrentes (`License`):** Campos económicos (`subscription_plan_id`, `billing_cycle`, `currency_code`, `price`, `discount_amount`) y métodos `netPrice()` y `mrrEquivalent()` para consolidar ingresos mensuales recurrentes, proyección anual y promedio mensual por empresa en tiempo real.
+- **Libro Mayor de Cobranza B2B (`PlatformInvoice` y `PlatformBillingService`):** Emisión automática (al emitir o renovar licencias) o manual de órdenes de cobro / facturas B2B con desglose de subtotal e IGV (18%), registro de pagos (`transfer`, `card`, `yape_plin`, `cash`, `other`), control de cartera vencida (`overdue`) y anulación auditada en `/platform/billing`.
+
+### I. Panel de Control del Core Administrativo y Centro de Acción Proactivo en `/dashboard` (Fase 12)
+
+- **Controlador Ejecutivo Central (`PlatformDashboardController`):** Consolida en `/dashboard` las métricas económicas (ingreso mensual recurrente, proyección anual, promedio por empresa, recaudación y morosidad), salud operativa de empresas y contratos, estado de aprovisionamiento de las bases PostgreSQL (`Ready`, `Pending`, `Failed`), adopción comercial porcentual de los 7 módulos del Sistema de Gestión Comercial y un Centro de Acción Inmediata (alertas de contratos en gracia, vencimientos en ≤ 30 días, facturas vencidas y bases pendientes), manteniendo el aislamiento estricto sobre la conexión `central`.
+- **Vista Adaptativa (`resources/js/pages/dashboard.tsx` y `AppSidebar`):** Los operadores puros del Core visualizan directamente el Centro de Mando del Core Administrativo (eliminando la pantalla vacía _"Sin empresas disponibles"_), los usuarios híbridos cuentan con un conmutador por pestañas (_Core Administrativo_ vs _Mis Empresas Comerciales_), y el menú lateral muestra contextualmente _"Panel de Control Core"_.
+
+### J. Vista 360° de Empresa Cliente, Resumen Económico y Tamaño Físico PostgreSQL en `/platform/companies` (Fase 13)
+
+- **Resumen Económico B2B por Empresa (`billing`):** Expone en `/platform/companies` la mensualidad activa, el total histórico cobrado (`ltv_paid`), el saldo por cobrar (`pending_balance`), la deuda vencida (`overdue_balance`) y las últimas 5 órdenes de cobro B2B de cada empresa.
+- **Métrica Física de Disco en PostgreSQL (`resolveDatabaseSizes`):** Consulta en lote sobre `pg_database` mediante `pg_database_size(datname)` y `pg_size_pretty(pg_database_size(datname))`, reportando en cada tarjeta y modal de infraestructura el consumo real en disco de cada tenant comercial (`database_size_bytes` y `database_size_pretty`).
+- **Modal Interactivo "Expediente 360° de Empresa Cliente":** Unifica en una sola vista la salud financiera B2B, el contrato vigente con cupos de asientos y módulos comerciales habilitados, y la identidad técnica de su base aislada PostgreSQL.
+
+### K. Jerarquía de Categorías Multiescala y Catálogo de Marcas Comerciales (Fase 14)
+
+- **Estructura Jerárquica Recursiva (`categories`):** Soporte para árboles de categorías y subcategorías de profundidad arbitraria mediante autorreferencia (`parent_id`) en PostgreSQL, cálculo automático de ruta completa (`full_path`), orden numérico (`sort_order`) y protección contra eliminación con descendientes o productos asignados.
+- **Catálogo de Marcas (`brands`):** Directorio comercial con `name`, `slug` único por empresa, estado (`is_active`) y clave foránea `brand_id` en productos.
+- **Interfaz SPA:** Selector jerárquico en cascada en formularios y pestaña dedicada de marcas en `/app/{company:slug}/catalog`.
+
+### L. Motor de Listas de Precios, Escalas por Cantidad y Régimen Fiscal SUNAT (Fase 15)
+
+- **Múltiples Listas de Precios (`price_lists`):** Segmentación comercial (Mayorista, Minorista, Promocional) con soporte multimoneda (`PEN` / `USD`), indicador de lista predeterminada (`is_default`) y activación/desactivación idempotente.
+- **Escalas de Descuento por Volumen (`product_prices`):** Tramos escalonados basados en cantidad mínima (`min_quantity`), con resolución de precio unitario efectivo mediante `getEffectivePrice()`.
+- **Régimen Fiscal SUNAT (`TaxClassification` e `ItemType`):** Clasificación tributaria oficial (Gravado 18% IGV, Exonerado, Inafecto), códigos SUNAT/UBL para comprobantes electrónicos y algoritmo `calculateTaxBreakdown()` con soporte para precios con IGV incluido o no.
+
+### M. Galería de Imágenes, Presentaciones de Empaque y Atributos Dinámicos JSONB (Fase 16)
+
+- **Galería Multimedia (`product_images` y `ProductMediaService`):** Particionamiento aislado por empresa en disco (`companies/{company_id}/products/{product_id}/`), designación atómica de fotografía principal (`is_primary`) y eliminación de archivos huérfanos.
+- **Presentaciones Alternativas de Empaque (`product_presentations`):** Unidades múltiples de venta (Caja x 24, Blister x 10, Pack x 6) vinculadas a la unidad base con factor de conversión, código de barras propio y precio unitario alternativo.
+- **Atributos Dinámicos Flexibles (`attributes` JSONB):** Columna estructurada en PostgreSQL indexada con índice invertido `GIN` (`idx_products_attributes`), habilitando especificaciones técnicas a medida para cualquier industria (electrónica, textil, alimentos, ferretería).
+
+### N. Control Físico de Existencias por Almacén, Movimientos de Kardex y Valuación (Fase 17)
+
+- **Directorio de Almacenes (`warehouses`):** Múltiples sedes físicas o virtuales por empresa con código único, nombre, dirección y sede predeterminada.
+- **Saldos de Stock por Sede (`product_stocks`):** Control cuantitativo con stock mínimo de seguridad y detección de stock bajo (`isLowStock()`).
+- **Kardex Inmutable (`stock_movements`):** Registro histórico auditable de compras, ventas, transferencias entre almacenes, ajustes manuales y mermas, con snapshots de balances previo y resultante.
+- **Motor Transaccional Seguro (`InventoryStockService`):** Operaciones atómicas con bloqueo pesimista de fila (`lockForUpdate()`) para eliminar carreras de concurrencia y prevención estricta de saldos negativos.
+- **Interfaz SPA:** Pantalla en `/app/{company:slug}/inventory` con 4 KPIs (total unidades, valuación monetaria a costo, alertas críticas y sedes), existencias por almacén, bitácora de Kardex y modal de ajustes.
+
+### O. Directorio de Clientes Comerciales y Terminal POS de Ventas en Mostrador (Fase 18)
+
+- **Directorio de Clientes (`customers`):** Registro de clientes naturales o jurídicos clasificados por documento de identidad (DNI, RUC, Carnet de Extranjería, Pasaporte), contacto, dirección y estado.
+- **Terminal POS de Ventas (`sales_orders` y `sales_order_items`):** Venta en mostrador con correlativo secuencial (`V-000001`), selector de almacén de despacho, selector de lista de precios y selector de cliente (o *Clientes Varios*).
+- **Canasta de Compras Reactiva:** Desglose en tiempo real de subtotal, IGV (18%) y total general, medios de pago (Efectivo, Tarjeta, Yape/Plin, Transferencia) y ticket térmico listo para impresión (`window.print()`).
+- **Afectación Automática:** Cada venta descuenta de forma atómica el stock en el almacén de despacho mediante movimiento de Kardex tipo `Sale`.
+
+### P. Centro de Mando Comercial y Métricas Operativas en Tiempo Real (Fase 19)
+
+- **Controlador Operativo Centralizado (`CompanyWorkspaceController`):** Detección reactiva de aprovisionamiento de la base PostgreSQL de la empresa. Conexión bajo demanda y garantía de purga/desconexión en bloque `finally`, protegiendo el aislamiento de conexiones en solicitudes posteriores.
+- **4 Tarjetas de Métricas Operativas:** Ventas del Día (S/), Facturación del Mes (S/), Inventario Valorado a costo real (S/) y Alertas de Stock Crítico.
+- **Hub de Operaciones Rápidas:** Botones de acceso directo condicionados a la matriz de permisos del usuario (`can_create_sale`, `can_adjust_stock`, `can_manage_products`, `can_manage_customers`, `can_manage_members`).
+- **Paneles Operativos:** Top 5 Alertas de Existencias Críticas (agotados o bajo stock mínimo) y Top 5 Ventas Recientes en Mostrador.
+- **Tolerancia a Estados No Aprovisionados:** Renderizado seguro y limpio sin excepciones para empresas pendientes de despliegue de base de datos.
 
 ---
 
@@ -85,14 +160,36 @@
    `tests/Feature/Tenant/TenantConnectionContextTest.php` (**14 pruebas, 76 aserciones, 0 fallos**).
 5. **Pruebas Históricas de IAM Central:**  
    Suite inicial de autenticación y roles (**114 pruebas, 477 aserciones, 0 fallos** al 15/10/2026).
+6. **Suite de Gestión de Empresas, Licencias, Personal y Auditoría del Core Administrativo (Fases 8, 9 y 10):**
+    - `tests/Feature/Central/PlatformCompanyManagementTest.php` + `PlatformAuthorizationTest.php`: **13 pruebas aprobadas, 60 aserciones, 0 fallos**.
+    - `tests/Feature/Central/PlatformLicenseManagementTest.php` + `LicensingResolutionTest.php`: **14 pruebas aprobadas, 74 aserciones, 0 fallos**.
+    - `tests/Feature/Central/PlatformStaffManagementTest.php`: **8 pruebas aprobadas, 53 aserciones, 0 fallos** (30 pruebas y 164 aserciones combinadas en los controladores de `/platform/*`).
+7. **Suite del Modelo Económico, Planes Tarifarios y Cobranza B2B del Core Administrativo (Fase 11):**
+    - `tests/Feature/Central/PlatformBillingManagementTest.php`: **4 pruebas aprobadas, 47 aserciones, 0 fallos** (combinada con `PlatformLicenseManagementTest.php`: **12 pruebas, 107 aserciones, 0 fallos**).
+8. **Suite del Panel de Control del Core Administrativo y Vista Central Adaptativa (Fase 12):**
+    - `tests/Feature/Central/PlatformDashboardTest.php` + `CentralAuthTest.php`: **14 pruebas aprobadas, 105 aserciones, 0 fallos**.
+9. **Suite de Vista 360° de Empresa, Resumen Económico y Tamaño Físico PostgreSQL (Fase 13):**
+    - `tests/Feature/Central/PlatformCompanyManagementTest.php` + `PlatformBillingManagementTest.php` + `PlatformDashboardTest.php`: **11 pruebas aprobadas, 140 aserciones, 0 fallos**.
+10. **Suite de Catálogo Comercial Integral, Jerarquía, Marcas, Listas de Precios, Atributos JSONB y Presentaciones (Fases 14, 15 y 16):**
+    - `tests/Feature/Tenant/ProductCatalogTest.php`: **31 pruebas aprobadas, 230 aserciones, 0 fallos**.
+11. **Suite de Almacenes, Existencias Físicas y Movimientos de Kardex (Fase 17):**
+    - `tests/Feature/Tenant/InventoryStockTest.php`: **5 pruebas aprobadas, 39 aserciones, 0 fallos**.
+12. **Suite de Clientes Comerciales y Ventas en Mostrador / POS (Fase 18):**
+    - `tests/Feature/Tenant/SalesOrderTest.php`: **5 pruebas aprobadas, 41 aserciones, 0 fallos**.
+13. **Suite del Centro de Mando Comercial y Aislamiento de Conexión (Fase 19):**
+    - `tests/Feature/Tenant/CompanyWorkspaceTest.php` + `TenantConnectionContextTest.php`: **16 pruebas aprobadas, 124 aserciones, 0 fallos**.
 
-### B. Evidencias en Navegador (Grabaciones WebP y Capturas)
+---
 
-- `verify_503_fix_1792247801617.webp`: Acceso de solo lectura y carga limpia de `/app/andina-store/catalog` con código HTTP 200.
-- `catalog_e2e_verification_1792210009027.webp`: Creación de categoría, unidad de medida y producto simple con sesión 2FA.
-- `catalog_edit_status_readonly_1792211012875.webp`: Edición, desactivación explícita, persistencia con categoría inactiva y advertencia visual.
-- `catalog_readonly_verification_1792211302010.webp`: Comprobación de que el rol auditor no visualiza botones de creación ni acciones de mutación.
-- Capturas: `catalog_page_success_1792247844812.png`, `catalog_view_auditor_1792211398232.png`, `categories_tab_auditor_1792211421312.png`, `units_tab_auditor_1792211435547.png`.
+### B. Consolidado Total de Pruebas Automatizadas Multiempresa (PostgreSQL)
+
+- **Total de pruebas en bases comerciales (`tests/Feature/Tenant/`):** **57 pruebas aprobadas**, 430+ aserciones, 0 fallos.
+- **Herramientas de Análisis Estático y Tipado:**
+  - Larastan / PHPStan (**Nivel 7**): **0 errores**.
+  - TypeScript (`tsc --noEmit`): **0 errores**.
+  - Formateador / Linter Biome (`vp check`): **0 advertencias, 0 errores** en 76 archivos (94 archivos formateados).
+  - Laravel Pint: Formato limpio (`pint --dirty --format agent`).
+  - Vite Plus: Compilación de producción exitosa (`vp build`).
 
 ---
 
@@ -104,13 +201,10 @@
 
 ---
 
-## 5. Funcionalidades del Alcance General Aún No Desarrolladas
+## 5. Funcionalidades para Futuras Iteraciones
 
-Las siguientes áreas funcionales cuentan con identificadores y taxonomía de permisos registrados en la base central, pero **no poseen modelos, tablas, controladores ni interfaces construidas**:
+Las siguientes áreas funcionales cuentan con identificadores y taxonomía de permisos registrados en la base central, para ser integradas en futuras etapas de expansión:
 
-- **Gestión de Existencias y Almacenes:** Almacenes físicos, stock actual, movimientos de entrada/salida y kardex valorizado.
-- **Precios y Variantes:** Listas de precios por tipo de cliente, monedas, variantes de producto (talla, color) e impuestos/IGV.
-- **Imágenes de Producto:** Carga, almacenamiento en disco/S3 y optimización de imágenes para el catálogo.
-- **Compras y Proveedores:** Órdenes de compra, recepción de mercadería y gestión de cuentas por pagar.
-- **Ventas y Facturación Electrónica:** Cotizaciones, pedidos de venta, generación de comprobantes de pago XML (UBL 2.1) y firma digital con SUNAT.
-- **Tienda en Línea Pública:** Catálogo web para clientes finales, carrito de compras y pasarelas de pago externas.
+- **Compras y Proveedores:** Órdenes de compra a proveedores, recepción de mercadería y control de cuentas por pagar.
+- **Facturación Electrónica con Firma Digital:** Generación de comprobantes de pago XML (estándar UBL 2.1) con firma de certificado digital y envío directo a los servidores OSE/SUNAT.
+- **Tienda en Línea Pública:** Catálogo web para clientes finales, carrito de compras público y pasarelas de cobro con tarjeta.

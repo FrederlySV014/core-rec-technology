@@ -42,6 +42,16 @@ class CentralPermissionSeeder extends Seeder
                 'description' => 'Crear y actualizar la oferta de módulos del SaaS.',
             ],
             [
+                'slug' => 'platform.billing.view',
+                'name' => 'Ver Finanzas y Facturación SaaS',
+                'description' => 'Visualizar ingresos MRR/ARR, catálogo de planes y cuentas por cobrar B2B.',
+            ],
+            [
+                'slug' => 'platform.billing.manage',
+                'name' => 'Administrar Planes, Cobros y Pagos SaaS',
+                'description' => 'Configurar planes tarifarios, emitir facturas a empresas clientes y registrar pagos.',
+            ],
+            [
                 'slug' => 'platform.provisioning.manage',
                 'name' => 'Administrar Aprovisionamiento',
                 'description' => 'Ejecutar aprovisionamiento, migraciones y mantenimiento de bases empresariales.',
@@ -90,6 +100,9 @@ class CentralPermissionSeeder extends Seeder
                 ['slug' => 'inventory.products.view', 'name' => 'Ver Catálogo de Productos', 'description' => 'Listar productos, variantes y precios.'],
                 ['slug' => 'inventory.products.manage', 'name' => 'Administrar Productos', 'description' => 'Crear, editar y activar o desactivar productos.'],
                 ['slug' => 'inventory.categories.manage', 'name' => 'Administrar Categorías', 'description' => 'Crear, editar y activar o desactivar categorías de productos.'],
+                ['slug' => 'inventory.brands.manage', 'name' => 'Administrar Marcas', 'description' => 'Crear, editar y activar o desactivar marcas comerciales.'],
+                ['slug' => 'inventory.prices.manage', 'name' => 'Administrar Listas de Precios', 'description' => 'Crear, editar y configurar listas de precios y escalas por volumen.'],
+                ['slug' => 'inventory.warehouses.manage', 'name' => 'Administrar Almacenes y Sedes', 'description' => 'Crear, editar, activar y configurar almacenes y sedes físicas.'],
                 ['slug' => 'inventory.units.manage', 'name' => 'Administrar Unidades de Medida', 'description' => 'Crear, editar y activar o desactivar unidades de medida.'],
                 ['slug' => 'inventory.stock.view', 'name' => 'Ver Stock', 'description' => 'Consultar existencias y almacenes.'],
                 ['slug' => 'inventory.stock.adjust', 'name' => 'Ajustar Inventario', 'description' => 'Registrar entradas, salidas y transferencias de inventario.'],
@@ -104,6 +117,7 @@ class CentralPermissionSeeder extends Seeder
                 ['slug' => 'sales.orders.view', 'name' => 'Ver Ventas y Pedidos', 'description' => 'Listar ventas, cotizaciones y pedidos.'],
                 ['slug' => 'sales.orders.create', 'name' => 'Crear Ventas y Pedidos', 'description' => 'Generar nuevas ventas y cotizaciones.'],
                 ['slug' => 'sales.orders.cancel', 'name' => 'Anular Ventas', 'description' => 'Anular ventas y devoluciones.'],
+                ['slug' => 'sales.customers.view', 'name' => 'Ver Clientes Comerciales', 'description' => 'Consultar directorio y datos de clientes de la empresa.'],
                 ['slug' => 'sales.customers.manage', 'name' => 'Administrar Clientes Comerciales', 'description' => 'Gestionar clientes y cuentas por cobrar.'],
             ],
             // sunat_billing

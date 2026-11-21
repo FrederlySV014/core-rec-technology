@@ -40,4 +40,33 @@ class PlatformAuthorizationService
             })
             ->exists();
     }
+
+    /**
+     * Resolve all active platform permission slugs held by the user.
+     *
+     * @return list<string>
+     */
+    public function permissions(User $user): array
+    {
+        if ($user->status !== UserStatus::Active) {
+            return [];
+        }
+
+        $roles = $user->platformRoles()
+            ->wherePivotNull('suspended_at')
+            ->with(['permissions' => fn ($query) => $query->where('scope', PermissionScope::Platform->value)])
+            ->get();
+
+        $slugs = [];
+        foreach ($roles as $role) {
+            foreach ($role->permissions as $permission) {
+                $slugs[$permission->slug] = true;
+            }
+        }
+
+        /** @var list<string> $result */
+        $result = array_keys($slugs);
+
+        return $result;
+    }
 }

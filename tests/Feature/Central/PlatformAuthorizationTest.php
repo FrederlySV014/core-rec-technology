@@ -70,7 +70,7 @@ describe('Platform Authorization (Central SaaS Administration)', function () {
 
         $this->actingAs($operator)->withSession(['auth.2fa_passed' => true]);
 
-        $response = $this->get('/platform/companies');
+        $response = $this->getJson('/platform/companies');
         $response->assertOk();
         $response->assertJson([
             'status' => 'ok',
@@ -89,8 +89,12 @@ describe('Platform Authorization (Central SaaS Administration)', function () {
 
         $this->actingAs($operator)->withSession(['auth.2fa_passed' => true]);
 
-        $response = $this->post('/platform/companies', [
+        $response = $this->postJson('/platform/companies', [
             'legal_name' => 'Nueva Empresa SAC',
+            'country_code' => 'PE',
+            'tax_id_type' => 'RUC',
+            'tax_id' => '20601112223',
+            'contact_email' => 'contacto@nueva.pe',
         ]);
         $response->assertForbidden();
     });
@@ -106,10 +110,14 @@ describe('Platform Authorization (Central SaaS Administration)', function () {
 
         $this->actingAs($superAdmin)->withSession(['auth.2fa_passed' => true]);
 
-        $response = $this->post('/platform/companies', [
+        $response = $this->postJson('/platform/companies', [
             'legal_name' => 'Nueva Empresa SAC',
+            'country_code' => 'PE',
+            'tax_id_type' => 'RUC',
+            'tax_id' => '20601112223',
+            'contact_email' => 'contacto@nueva.pe',
         ]);
-        $response->assertOk();
+        $response->assertCreated();
         $response->assertJson([
             'status' => 'ok',
             'message' => 'Empresa creada centralmente.',

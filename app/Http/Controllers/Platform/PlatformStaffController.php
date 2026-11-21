@@ -8,6 +8,7 @@ use App\Modules\Access\Models\PlatformRole;
 use App\Modules\Access\Services\PlatformAuthorizationService;
 use App\Modules\Access\Services\PlatformStaffService;
 use App\Modules\Audit\Models\CentralAuditLog;
+use App\Modules\Companies\Models\Company;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -209,19 +210,48 @@ class PlatformStaffController extends Controller
     }
 
     /**
-     * Display access audit trail for platform events.
+     * Display access audit trail for central platform, provisioning, company, and authentication events.
      */
     public function audit(Request $request): Response|JsonResponse
     {
-        $logs = CentralAuditLog::query()
-            ->where(function ($q) {
-                $q->where('action', 'like', 'platform.%')
-                    ->orWhere('action', 'like', 'auth.%');
-            })
-            ->with('user')
-            ->orderByDesc('id')
+        $search = $request->string('search')->trim()->toString();
+        $category = $request->string('category', 'all')->trim()->toString();
+        $companyId = $request->string('company_id', 'all')->trim()->toString();
+
+        $query = CentralAuditLog::query()
+            ->with(['user', 'company'])
+            ->orderByDesc('id');
+
+        if ($category !== '' && $category !== 'all') {
+            $query->where('action', 'like', $category.'.%');
+        }
+
+        if ($companyId !== '' && $companyId !== 'all' && is_numeric($companyId)) {
+            $query->where('company_id', (int) $companyId);
+        }
+
+        if ($search !== '') {
+            $like = '%'.strtolower($search).'%';
+            $query->where(function ($q) use ($like) {
+                $q->whereRaw('LOWER(action) LIKE ?', [$like])
+                    ->orWhereRaw('LOWER(auditable_type) LIKE ?', [$like])
+                    ->orWhereRaw('LOWER(auditable_id) LIKE ?', [$like])
+                    ->orWhereRaw('LOWER(COALESCE(ip_address, \'\')) LIKE ?', [$like])
+                    ->orWhereHas('user', function ($uq) use ($like) {
+                        $uq->whereRaw('LOWER(name) LIKE ?', [$like])
+                            ->orWhereRaw('LOWER(email) LIKE ?', [$like]);
+                    })
+                    ->orWhereHas('company', function ($cq) use ($like) {
+                        $cq->whereRaw('LOWER(legal_name) LIKE ?', [$like])
+                            ->orWhereRaw('LOWER(slug) LIKE ?', [$like]);
+                    });
+            });
+        }
+
+        $logs = $query
             ->paginate(30)
-            ->through(fn ($log) => [
+            ->withQueryString()
+            ->through(fn (CentralAuditLog $log) => [
                 'id' => $log->id,
                 'action' => $log->action,
                 'user' => $log->user ? [
@@ -229,9 +259,15 @@ class PlatformStaffController extends Controller
                     'name' => $log->user->name,
                     'email' => $log->user->email,
                 ] : null,
+                'company' => $log->company ? [
+                    'id' => $log->company->id,
+                    'legal_name' => $log->company->legal_name,
+                    'slug' => $log->company->slug,
+                ] : null,
                 'auditable_type' => $log->auditable_type,
                 'auditable_id' => $log->auditable_id,
                 'ip_address' => $log->ip_address,
+                'user_agent' => $log->user_agent,
                 'old_values' => $log->old_values,
                 'new_values' => $log->new_values,
                 'created_at' => $log->created_at?->toIso8601String(),
@@ -241,8 +277,31 @@ class PlatformStaffController extends Controller
             return response()->json($logs);
         }
 
+        $companies = Company::query()
+            ->orderBy('legal_name')
+            ->get(['id', 'legal_name', 'slug'])
+            ->map(fn (Company $company) => [
+                'id' => $company->id,
+                'legal_name' => $company->legal_name,
+                'slug' => $company->slug,
+            ]);
+
+        $stats = [
+            'total_events' => CentralAuditLog::count(),
+            'platform_events' => CentralAuditLog::where('action', 'like', 'platform.%')->count(),
+            'tenant_events' => CentralAuditLog::where('action', 'like', 'tenant.%')->count(),
+            'company_events' => CentralAuditLog::where('action', 'like', 'company.%')->count(),
+        ];
+
         return Inertia::render('platform/audit/index', [
             'logs' => $logs,
+            'companies' => $companies,
+            'stats' => $stats,
+            'filters' => [
+                'search' => $search,
+                'category' => $category === '' ? 'all' : $category,
+                'company_id' => $companyId === '' ? 'all' : $companyId,
+            ],
         ]);
     }
 }

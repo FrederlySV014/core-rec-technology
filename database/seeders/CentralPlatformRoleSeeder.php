@@ -30,6 +30,7 @@ class CentralPlatformRoleSeeder extends Seeder
                 'permissions' => [
                     'platform.companies.view',
                     'platform.licenses.view',
+                    'platform.billing.view',
                     'platform.provisioning.manage',
                     'platform.audit.view',
                 ],
@@ -43,6 +44,8 @@ class CentralPlatformRoleSeeder extends Seeder
                     'platform.companies.manage',
                     'platform.licenses.view',
                     'platform.licenses.manage',
+                    'platform.billing.view',
+                    'platform.billing.manage',
                 ],
             ],
         ];

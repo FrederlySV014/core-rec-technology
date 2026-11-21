@@ -10,8 +10,27 @@ export type User = {
     [key: string]: unknown;
 };
 
+export type PlatformAuthContext = {
+    is_operator: boolean;
+    permissions: string[];
+};
+
+export type CurrentCompanyAuthContext = {
+    id: number;
+    legal_name: string;
+    trade_name: string | null;
+    slug: string;
+    is_owner: boolean;
+    is_read_only: boolean;
+    validity_status: string;
+    enabled_modules: string[];
+    effective_permissions: string[];
+};
+
 export type Auth = {
     user: User;
+    platform?: PlatformAuthContext;
+    currentCompany?: CurrentCompanyAuthContext | null;
 };
 
 export type TwoFactorSetupData = {

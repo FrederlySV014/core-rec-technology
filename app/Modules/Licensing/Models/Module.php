@@ -3,10 +3,22 @@
 namespace App\Modules\Licensing\Models;
 
 use App\Modules\Access\Models\Permission;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
+/**
+ * @property int $id
+ * @property string $name
+ * @property string $slug
+ * @property string|null $description
+ * @property bool $is_core
+ * @property string $status
+ * @property-read Collection<int, Module> $dependencies
+ * @property-read Collection<int, Module> $dependents
+ * @property-read Collection<int, Permission> $permissions
+ */
 class Module extends Model
 {
     /**

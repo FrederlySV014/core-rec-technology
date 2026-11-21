@@ -4,8 +4,10 @@ namespace App\Modules\Companies\Models;
 
 use App\Modules\Access\Models\CompanyRole;
 use App\Modules\Companies\Enums\CompanyStatus;
+use App\Modules\Identity\Models\CompanyInvitation;
 use App\Modules\Identity\Models\Membership;
 use App\Modules\Licensing\Models\License;
+use App\Modules\Licensing\Models\PlatformInvoice;
 use App\Modules\Provisioning\Enums\ProvisioningStatus;
 use App\Modules\Provisioning\Models\CompanyDatabaseConnection;
 use App\Modules\Provisioning\Models\ProvisioningLog;
@@ -80,6 +82,16 @@ class Company extends Model
     }
 
     /**
+     * Invitations associated with this company.
+     *
+     * @return HasMany<CompanyInvitation, $this>
+     */
+    public function invitations(): HasMany
+    {
+        return $this->hasMany(CompanyInvitation::class);
+    }
+
+    /**
      * Licenses contracted by this company.
      *
      * @return HasMany<License, $this>
@@ -87,6 +99,16 @@ class Company extends Model
     public function licenses(): HasMany
     {
         return $this->hasMany(License::class);
+    }
+
+    /**
+     * Platform SaaS invoices issued to this company.
+     *
+     * @return HasMany<PlatformInvoice, $this>
+     */
+    public function platformInvoices(): HasMany
+    {
+        return $this->hasMany(PlatformInvoice::class);
     }
 
     /**

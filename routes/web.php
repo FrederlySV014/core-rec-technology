@@ -4,25 +4,30 @@ use App\Http\Controllers\Auth\CompanyInvitationController;
 use App\Http\Controllers\Company\CompanyMemberController;
 use App\Http\Controllers\Company\CompanyOwnershipTransferController;
 use App\Http\Controllers\Company\CompanyRoleController;
+use App\Http\Controllers\Platform\PlatformBillingController;
+use App\Http\Controllers\Platform\PlatformCompanyController;
+use App\Http\Controllers\Platform\PlatformDashboardController;
+use App\Http\Controllers\Platform\PlatformLicenseController;
 use App\Http\Controllers\Platform\PlatformProvisioningController;
 use App\Http\Controllers\Platform\PlatformStaffController;
-use App\Models\User;
-use App\Modules\Access\DTOs\CompanyContext;
 use App\Modules\Access\Models\CompanyRole;
-use App\Modules\Access\Services\PlatformAuthorizationService;
+use App\Modules\Catalog\Http\Controllers\BrandController;
 use App\Modules\Catalog\Http\Controllers\CategoryController;
+use App\Modules\Catalog\Http\Controllers\PriceListController;
 use App\Modules\Catalog\Http\Controllers\ProductCatalogController;
 use App\Modules\Catalog\Http\Controllers\ProductController;
+use App\Modules\Catalog\Http\Controllers\ProductImageController;
+use App\Modules\Catalog\Http\Controllers\ProductPresentationController;
 use App\Modules\Catalog\Http\Controllers\UnitOfMeasureController;
-use App\Modules\Companies\Enums\CompanyStatus;
-use App\Modules\Identity\Enums\MembershipStatus;
+use App\Modules\Companies\Http\Controllers\CompanyWorkspaceController;
 use App\Modules\Identity\Models\Membership;
-use App\Modules\Licensing\Services\LicenseResolverService;
+use App\Modules\Inventory\Http\Controllers\InventoryStockController;
+use App\Modules\Inventory\Http\Controllers\WarehouseController;
+use App\Modules\Sales\Http\Controllers\CustomerController;
+use App\Modules\Sales\Http\Controllers\SalesOrderController;
 use App\Modules\Tenancy\Models\TenantIdentity;
 use App\Modules\Tenancy\Services\TenantConnectionManager;
-use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
-use Inertia\Inertia;
 
 Route::model('membership', Membership::class);
 Route::model('role', CompanyRole::class);
@@ -30,72 +35,73 @@ Route::model('role', CompanyRole::class);
 Route::inertia('/', 'welcome')->name('home');
 
 Route::middleware(['auth', 'verified'])->group(function () {
-    Route::get('dashboard', function (Request $request, LicenseResolverService $licenseResolver, PlatformAuthorizationService $platformAuth) {
-        $user = $request->user();
-        if (! $user instanceof User) {
-            return redirect()->route('login');
-        }
-
-        $memberships = $user->memberships()
-            ->where('status', MembershipStatus::Active)
-            ->with(['company', 'roles'])
-            ->get()
-            ->filter(fn ($m) => $m->company->administrative_status === CompanyStatus::Active)
-            ->map(function ($membership) use ($licenseResolver) {
-                $licenseResult = $licenseResolver->resolveEffectiveLicense($membership->company);
-
-                return [
-                    'id' => $membership->id,
-                    'is_owner' => (bool) $membership->is_owner,
-                    'company' => [
-                        'id' => $membership->company->id,
-                        'legal_name' => $membership->company->legal_name,
-                        'trade_name' => $membership->company->trade_name,
-                        'slug' => $membership->company->slug,
-                        'country_code' => $membership->company->country_code,
-                    ],
-                    'roles' => $membership->roles->map(fn ($r) => [
-                        'id' => $r->id,
-                        'name' => $r->name,
-                        'slug' => $r->slug,
-                    ]),
-                    'license' => [
-                        'status' => $licenseResult->validityStatus->value,
-                        'is_read_only' => $licenseResult->isReadOnly,
-                        'enabled_modules' => $licenseResult->enabledModuleSlugs,
-                        'plan_name' => $licenseResult->license?->plan_name,
-                    ],
-                ];
-            })
-            ->values();
-
-        return Inertia::render('dashboard', [
-            'memberships' => $memberships,
-            'canAccessPlatform' => $platformAuth->isOperator($user),
-        ]);
-    })->name('dashboard');
+    Route::get('dashboard', [PlatformDashboardController::class, 'index'])->name('dashboard');
 
     // Platform Administration routes (scoped strictly to SaaS operators with specific permissions and 2FA)
     Route::prefix('platform')->middleware(['privileged.2fa:platform'])->group(function () {
-        Route::get('companies', fn () => response()->json([
-            'status' => 'ok',
-            'message' => 'Catálogo central de empresas.',
-        ]))->middleware('platform.can:platform.companies.view')->name('platform.companies.index');
+        Route::get('companies', [PlatformCompanyController::class, 'index'])
+            ->middleware('platform.can:platform.companies.view')
+            ->name('platform.companies.index');
 
-        Route::post('companies', fn () => response()->json([
-            'status' => 'ok',
-            'message' => 'Empresa creada centralmente.',
-        ]))->middleware('platform.can:platform.companies.manage')->name('platform.companies.store');
+        Route::post('companies', [PlatformCompanyController::class, 'store'])
+            ->middleware('platform.can:platform.companies.manage')
+            ->name('platform.companies.store');
 
-        Route::get('licenses', fn () => response()->json([
-            'status' => 'ok',
-            'message' => 'Gestión central de licencias.',
-        ]))->middleware('platform.can:platform.licenses.view')->name('platform.licenses.index');
+        Route::put('companies/{company}', [PlatformCompanyController::class, 'update'])
+            ->middleware('platform.can:platform.companies.manage')
+            ->name('platform.companies.update');
 
-        Route::post('licenses/renew', fn () => response()->json([
-            'status' => 'ok',
-            'message' => 'Licencia renovada centralmente.',
-        ]))->middleware('platform.can:platform.licenses.manage')->name('platform.licenses.renew');
+        Route::patch('companies/{company}/status', [PlatformCompanyController::class, 'updateStatus'])
+            ->middleware('platform.can:platform.companies.manage')
+            ->name('platform.companies.status');
+
+        Route::get('licenses', [PlatformLicenseController::class, 'index'])
+            ->middleware('platform.can:platform.licenses.view')
+            ->name('platform.licenses.index');
+
+        Route::post('licenses', [PlatformLicenseController::class, 'store'])
+            ->middleware('platform.can:platform.licenses.manage')
+            ->name('platform.licenses.store');
+
+        Route::post('licenses/renew', [PlatformLicenseController::class, 'renew'])
+            ->middleware('platform.can:platform.licenses.manage')
+            ->name('platform.licenses.renew');
+
+        Route::put('licenses/{license}', [PlatformLicenseController::class, 'update'])
+            ->middleware('platform.can:platform.licenses.manage')
+            ->name('platform.licenses.update');
+
+        Route::patch('licenses/{license}/status', [PlatformLicenseController::class, 'updateStatus'])
+            ->middleware('platform.can:platform.licenses.manage')
+            ->name('platform.licenses.status');
+
+        Route::patch('modules/{module}/status', [PlatformLicenseController::class, 'updateModuleStatus'])
+            ->middleware('platform.can:platform.modules.manage')
+            ->name('platform.modules.status');
+
+        Route::get('billing', [PlatformBillingController::class, 'index'])
+            ->middleware('platform.can:platform.billing.view')
+            ->name('platform.billing.index');
+
+        Route::post('billing/plans', [PlatformBillingController::class, 'storePlan'])
+            ->middleware('platform.can:platform.billing.manage')
+            ->name('platform.billing.plans.store');
+
+        Route::put('billing/plans/{plan}', [PlatformBillingController::class, 'updatePlan'])
+            ->middleware('platform.can:platform.billing.manage')
+            ->name('platform.billing.plans.update');
+
+        Route::post('billing/invoices', [PlatformBillingController::class, 'storeInvoice'])
+            ->middleware('platform.can:platform.billing.manage')
+            ->name('platform.billing.invoices.store');
+
+        Route::post('billing/invoices/{invoice}/pay', [PlatformBillingController::class, 'recordPayment'])
+            ->middleware('platform.can:platform.billing.manage')
+            ->name('platform.billing.invoices.pay');
+
+        Route::post('billing/invoices/{invoice}/void', [PlatformBillingController::class, 'voidInvoice'])
+            ->middleware('platform.can:platform.billing.manage')
+            ->name('platform.billing.invoices.void');
 
         Route::get('staff', [PlatformStaffController::class, 'index'])
             ->middleware('platform.can:platform.staff.view')
@@ -132,29 +138,15 @@ Route::middleware(['auth', 'verified'])->group(function () {
         Route::post('companies/{company}/provision/retry', [PlatformProvisioningController::class, 'retry'])
             ->middleware('platform.can:platform.provisioning.retry')
             ->name('platform.provisioning.retry');
+
+        Route::post('companies/{company}/provision/migrate', [PlatformProvisioningController::class, 'migrate'])
+            ->middleware('platform.can:platform.provisioning.manage')
+            ->name('platform.provisioning.migrate');
     });
 
     // Commercial Context Routes: /app/{company:slug}
     Route::prefix('app/{company:slug}')->middleware(['company.context', 'privileged.2fa:company'])->group(function () {
-        Route::get('/', function (Request $request) {
-            /** @var CompanyContext $context */
-            $context = $request->attributes->get('company_context');
-
-            return Inertia::render('company/workspace', [
-                'company' => [
-                    'legal_name' => $context->company->legal_name,
-                    'trade_name' => $context->company->trade_name,
-                    'slug' => $context->company->slug,
-                ],
-                'license' => [
-                    'status' => $context->effectiveLicense->validityStatus->value,
-                    'is_read_only' => $context->isReadOnly,
-                    'plan_name' => $context->effectiveLicense->license?->plan_name,
-                    'enabled_modules' => $context->enabledModuleSlugs,
-                ],
-                'effective_permissions' => $context->effectivePermissionSlugs,
-            ]);
-        })->name('company.workspace');
+        Route::get('/', [CompanyWorkspaceController::class, 'index'])->name('company.workspace');
 
         // Commercial Database Routes (require active tenant connection and valid identity)
         Route::middleware(['tenant.connection'])->group(function () {
@@ -203,6 +195,27 @@ Route::middleware(['auth', 'verified'])->group(function () {
                     ->middleware('company.can:inventory.categories.manage,mutable')
                     ->name('company.catalog.categories.status');
 
+                Route::delete('categories/{category}', [CategoryController::class, 'destroy'])
+                    ->middleware('company.can:inventory.categories.manage,mutable')
+                    ->name('company.catalog.categories.destroy');
+
+                // Brands
+                Route::post('brands', [BrandController::class, 'store'])
+                    ->middleware('company.can:inventory.brands.manage,mutable')
+                    ->name('company.catalog.brands.store');
+
+                Route::put('brands/{brand}', [BrandController::class, 'update'])
+                    ->middleware('company.can:inventory.brands.manage,mutable')
+                    ->name('company.catalog.brands.update');
+
+                Route::patch('brands/{brand}/status', [BrandController::class, 'setStatus'])
+                    ->middleware('company.can:inventory.brands.manage,mutable')
+                    ->name('company.catalog.brands.status');
+
+                Route::delete('brands/{brand}', [BrandController::class, 'destroy'])
+                    ->middleware('company.can:inventory.brands.manage,mutable')
+                    ->name('company.catalog.brands.destroy');
+
                 // Units of measure
                 Route::post('units', [UnitOfMeasureController::class, 'store'])
                     ->middleware('company.can:inventory.units.manage,mutable')
@@ -216,6 +229,27 @@ Route::middleware(['auth', 'verified'])->group(function () {
                     ->middleware('company.can:inventory.units.manage,mutable')
                     ->name('company.catalog.units.status');
 
+                // Price Lists
+                Route::post('price-lists', [PriceListController::class, 'store'])
+                    ->middleware('company.can:inventory.prices.manage,mutable')
+                    ->name('company.catalog.price-lists.store');
+
+                Route::put('price-lists/{price_list}', [PriceListController::class, 'update'])
+                    ->middleware('company.can:inventory.prices.manage,mutable')
+                    ->name('company.catalog.price-lists.update');
+
+                Route::patch('price-lists/{price_list}/status', [PriceListController::class, 'setStatus'])
+                    ->middleware('company.can:inventory.prices.manage,mutable')
+                    ->name('company.catalog.price-lists.status');
+
+                Route::post('price-lists/{price_list}/default', [PriceListController::class, 'setDefault'])
+                    ->middleware('company.can:inventory.prices.manage,mutable')
+                    ->name('company.catalog.price-lists.default');
+
+                Route::delete('price-lists/{price_list}', [PriceListController::class, 'destroy'])
+                    ->middleware('company.can:inventory.prices.manage,mutable')
+                    ->name('company.catalog.price-lists.destroy');
+
                 // Products
                 Route::post('products', [ProductController::class, 'store'])
                     ->middleware('company.can:inventory.products.manage,mutable')
@@ -228,6 +262,110 @@ Route::middleware(['auth', 'verified'])->group(function () {
                 Route::patch('products/{product}/status', [ProductController::class, 'setStatus'])
                     ->middleware('company.can:inventory.products.manage,mutable')
                     ->name('company.catalog.products.status');
+
+                Route::delete('products/{product}', [ProductController::class, 'destroy'])
+                    ->middleware('company.can:inventory.products.manage,mutable')
+                    ->name('company.catalog.products.destroy');
+
+                // Product Images
+                Route::post('products/{product}/images', [ProductImageController::class, 'store'])
+                    ->middleware('company.can:inventory.products.manage,mutable')
+                    ->name('company.catalog.products.images.store');
+
+                Route::post('products/{product}/images/{image}/primary', [ProductImageController::class, 'setPrimary'])
+                    ->middleware('company.can:inventory.products.manage,mutable')
+                    ->name('company.catalog.products.images.primary');
+
+                Route::delete('products/{product}/images/{image}', [ProductImageController::class, 'destroy'])
+                    ->middleware('company.can:inventory.products.manage,mutable')
+                    ->name('company.catalog.products.images.destroy');
+
+                // Product Presentations
+                Route::post('products/{product}/presentations', [ProductPresentationController::class, 'store'])
+                    ->middleware('company.can:inventory.products.manage,mutable')
+                    ->name('company.catalog.products.presentations.store');
+
+                Route::put('products/{product}/presentations/{presentation}', [ProductPresentationController::class, 'update'])
+                    ->middleware('company.can:inventory.products.manage,mutable')
+                    ->name('company.catalog.products.presentations.update');
+
+                Route::delete('products/{product}/presentations/{presentation}', [ProductPresentationController::class, 'destroy'])
+                    ->middleware('company.can:inventory.products.manage,mutable')
+                    ->name('company.catalog.products.presentations.destroy');
+            });
+
+            // Inventory & Stock Management (Fase 17)
+            Route::prefix('inventory')->group(function () {
+                Route::get('/', [InventoryStockController::class, 'index'])
+                    ->middleware('company.can:inventory.stock.view,read_only')
+                    ->name('company.inventory.index');
+
+                Route::post('adjust', [InventoryStockController::class, 'adjust'])
+                    ->middleware('company.can:inventory.stock.adjust,mutable')
+                    ->name('company.inventory.adjust');
+
+                Route::get('kardex/{product}', [InventoryStockController::class, 'kardex'])
+                    ->middleware('company.can:inventory.stock.view,read_only')
+                    ->name('company.inventory.kardex');
+
+                // Warehouses
+                Route::post('warehouses', [WarehouseController::class, 'store'])
+                    ->middleware('company.can:inventory.warehouses.manage,mutable')
+                    ->name('company.inventory.warehouses.store');
+
+                Route::put('warehouses/{warehouse}', [WarehouseController::class, 'update'])
+                    ->middleware('company.can:inventory.warehouses.manage,mutable')
+                    ->name('company.inventory.warehouses.update');
+
+                Route::patch('warehouses/{warehouse}/status', [WarehouseController::class, 'setStatus'])
+                    ->middleware('company.can:inventory.warehouses.manage,mutable')
+                    ->name('company.inventory.warehouses.status');
+
+                Route::post('warehouses/{warehouse}/default', [WarehouseController::class, 'setDefault'])
+                    ->middleware('company.can:inventory.warehouses.manage,mutable')
+                    ->name('company.inventory.warehouses.default');
+
+                Route::delete('warehouses/{warehouse}', [WarehouseController::class, 'destroy'])
+                    ->middleware('company.can:inventory.warehouses.manage,mutable')
+                    ->name('company.inventory.warehouses.destroy');
+            });
+
+            // Customers Directory (Fase 18)
+            Route::prefix('customers')->group(function () {
+                Route::get('/', [CustomerController::class, 'index'])
+                    ->middleware('company.can:sales.customers.view,read_only')
+                    ->name('company.customers.index');
+
+                Route::post('/', [CustomerController::class, 'store'])
+                    ->middleware('company.can:sales.customers.manage,mutable')
+                    ->name('company.customers.store');
+
+                Route::put('{customer}', [CustomerController::class, 'update'])
+                    ->middleware('company.can:sales.customers.manage,mutable')
+                    ->name('company.customers.update');
+
+                Route::patch('{customer}/status', [CustomerController::class, 'setStatus'])
+                    ->middleware('company.can:sales.customers.manage,mutable')
+                    ->name('company.customers.status');
+
+                Route::delete('{customer}', [CustomerController::class, 'destroy'])
+                    ->middleware('company.can:sales.customers.manage,mutable')
+                    ->name('company.customers.destroy');
+            });
+
+            // Sales Orders & POS (Fase 18)
+            Route::prefix('sales')->group(function () {
+                Route::get('/', [SalesOrderController::class, 'index'])
+                    ->middleware('company.can:sales.orders.view,read_only')
+                    ->name('company.sales.index');
+
+                Route::post('/', [SalesOrderController::class, 'store'])
+                    ->middleware('company.can:sales.orders.create,mutable')
+                    ->name('company.sales.store');
+
+                Route::get('{order}', [SalesOrderController::class, 'show'])
+                    ->middleware('company.can:sales.orders.view,read_only')
+                    ->name('company.sales.show');
             });
         });
 

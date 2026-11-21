@@ -74,4 +74,42 @@ class CategoryController extends Controller
 
         return back()->with('success', $newStatus ? 'Categoría activada exitosamente.' : 'Categoría desactivada exitosamente.');
     }
+
+    /**
+     * Delete an existing category if it has no children or products.
+     */
+    public function destroy(Company $company, int|string $category): JsonResponse|RedirectResponse
+    {
+        /** @var Category $cat */
+        $cat = Category::withCount(['products', 'children'])->findOrFail((int) $category);
+
+        if ($cat->children_count > 0) {
+            $msg = 'No se puede eliminar la categoría porque tiene '.$cat->children_count.' subcategoría(s) asociada(s).';
+            if (request()->wantsJson()) {
+                return response()->json(['status' => 'error', 'message' => $msg], 422);
+            }
+
+            return back()->withErrors(['category' => $msg]);
+        }
+
+        if ($cat->products_count > 0) {
+            $msg = 'No se puede eliminar la categoría porque tiene '.$cat->products_count.' producto(s) asociado(s).';
+            if (request()->wantsJson()) {
+                return response()->json(['status' => 'error', 'message' => $msg], 422);
+            }
+
+            return back()->withErrors(['category' => $msg]);
+        }
+
+        $cat->delete();
+
+        if (request()->wantsJson()) {
+            return response()->json([
+                'status' => 'ok',
+                'message' => 'Categoría eliminada exitosamente.',
+            ]);
+        }
+
+        return back()->with('success', 'Categoría eliminada exitosamente.');
+    }
 }

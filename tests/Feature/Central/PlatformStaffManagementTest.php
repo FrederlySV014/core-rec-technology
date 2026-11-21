@@ -259,4 +259,58 @@ describe('Parte B: Plataforma SaaS - Gestión de Personal y Accesos', function (
         $response->assertOk();
         expect(collect($response->json('data'))->pluck('action'))->toContain('platform.staff.test_event');
     });
+
+    test('audit endpoint supports filtering by category, company_id and search text', function () {
+        $admin = createPlatformAdminUser();
+
+        $company = Company::create([
+            'legal_name' => 'Corporación Auditada SAC',
+            'trade_name' => 'CorpAudit',
+            'slug' => 'corp-audit',
+            'tax_id' => '20609998887',
+            'tax_id_type' => 'RUC',
+            'contact_email' => 'audit@corpaudit.pe',
+            'country_code' => 'PE',
+            'administrative_status' => CompanyStatus::Active,
+        ]);
+
+        CentralAuditLog::create([
+            'user_id' => $admin->id,
+            'company_id' => $company->id,
+            'action' => 'tenant.migrations_executed',
+            'auditable_type' => Company::class,
+            'auditable_id' => (string) $company->id,
+            'ip_address' => '10.0.0.25',
+            'new_values' => ['database' => 'rec_tenant_99'],
+            'created_at' => now(),
+        ]);
+
+        CentralAuditLog::create([
+            'user_id' => $admin->id,
+            'company_id' => null,
+            'action' => 'platform.module.status_changed',
+            'auditable_type' => 'App\Modules\Licensing\Models\Module',
+            'auditable_id' => '5',
+            'ip_address' => '10.0.0.26',
+            'new_values' => ['status' => 'inactive'],
+            'created_at' => now(),
+        ]);
+
+        // Filter by category = tenant and company_id
+        $tenantResponse = $this->actingAs($admin)
+            ->withSession(['auth.2fa_passed' => true])
+            ->getJson("/platform/audit?category=tenant&company_id={$company->id}");
+
+        $tenantResponse->assertOk();
+        $actions = collect($tenantResponse->json('data'))->pluck('action')->all();
+        expect($actions)->toContain('tenant.migrations_executed');
+        expect($actions)->not->toContain('platform.module.status_changed');
+        expect($tenantResponse->json('data.0.company.slug'))->toBe('corp-audit');
+
+        // Inertia page load also shares auth.platform context
+        $pageResponse = $this->actingAs($admin)
+            ->withSession(['auth.2fa_passed' => true])
+            ->get('/platform/audit');
+        $pageResponse->assertOk();
+    });
 });

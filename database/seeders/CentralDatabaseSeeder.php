@@ -16,6 +16,7 @@ class CentralDatabaseSeeder extends Seeder
             CentralPermissionSeeder::class,
             CentralPlatformRoleSeeder::class,
             CentralRoleTemplateSeeder::class,
+            CentralSubscriptionPlanSeeder::class,
         ]);
     }
 }

@@ -15,7 +15,7 @@ La plataforma opera bajo una arquitectura de monolito modular con base de datos 
 graph TD
     User["Identidad Central (users)"] -->|"1 a N"| PUR["Roles de Plataforma (platform_user_roles)"]
     User -->|"1 a N"| Membership["Membresías Empresariales (memberships)"]
-    PUR --> PR["Rol SaaS (platform_roles)"]
+    PUR --> PR["Rol del Core (platform_roles)"]
     PR --> PP["Permisos Plataforma (platform_permissions)"]
     Membership --> Company["Empresa (companies)"]
     Membership --> CR["Rol Empresa (company_roles)"]
@@ -118,7 +118,7 @@ Los siguientes seis flujos fueron verificados de extremo a extremo mediante el s
 | # | Recorrido / Escenario              | Identidad Evaluada             | Resultado Comprobado      |
 +---+------------------------------------+--------------------------------+---------------------------+
 | 1 | Invitación Usuario Nuevo           | nuevo.browser.test@demo.local  | Token recibido, registro  |
-|   | y Onboarding Completo              |                                | completado, acceso ERP.   |
+|   | y Onboarding Completo              |                                | completado, acceso comercial.|
 | 2 | Invitación Usuario Existente       | unassigned@demo.local          | Token recibido, login,    |
 |   | y Aceptación con Rol               |                                | membresía activa almacén. |
 | 3 | Cambio y Verificación de Correo    | nuevo.actualizado@demo.local   | Email unverified, token   |
