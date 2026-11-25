@@ -59,7 +59,7 @@ class SalesQuoteService
                 discountValue: $discountValue
             );
 
-            $nextId = (int) (SalesQuote::query()->lockForUpdate()->max('id') ?? 0) + 1;
+            $nextId = (int) (SalesQuote::query()->orderByDesc('id')->lockForUpdate()->value('id') ?? 0) + 1;
             $quoteNumber = sprintf('COTV-%06d', $nextId);
 
             /** @var SalesQuote $quote */

@@ -60,7 +60,7 @@ class SalesNoteService
                 discountValue: $discountValue
             );
 
-            $nextId = (int) (SalesNote::query()->lockForUpdate()->max('id') ?? 0) + 1;
+            $nextId = (int) (SalesNote::query()->orderByDesc('id')->lockForUpdate()->value('id') ?? 0) + 1;
             $noteNumber = sprintf('NV-%06d', $nextId);
 
             /** @var SalesNote $note */

@@ -2,7 +2,7 @@
 
 ## 1. Resumen de Arquitectura y Alcance
 
-La **Fase 21** (Sprint 6) incorpora el módulo **Compras y Proveedores (`app/Modules/Purchases`)** dentro de cada base de datos comercial aislada (`rec_tenant_{company_id}`), garantizando la trazabilidad del abastecimiento y la regla estricta de afectación de inventario:
+La **Fase 21** (Sprint 5) incorpora el módulo **Compras y Proveedores (`app/Modules/Purchases`)** dentro de cada base de datos comercial aislada (`rec_tenant_{company_id}`), garantizando la trazabilidad del abastecimiento y la regla estricta de afectación de inventario:
 
 - **Directorio de Proveedores (`suppliers`):** Registro de personas jurídicas y naturales con documento de identidad (`ruc`, `dni`, `ce`, `passport`, `other`), índice parcial único por `(document_type, document_number)`, datos de contacto y plazo de crédito (`payment_terms_days`).
 - **Cotizaciones de Compra (`purchase_quotes` / `purchase_quote_items`):** Solicitudes y ofertas comerciales con correlativo `COTC-XXXXXX`, cálculo tributario (18% IGV según clasificación del producto) y conversión atómica a Orden de Compra (`POST /purchases/quotes/{quote}/convert`).

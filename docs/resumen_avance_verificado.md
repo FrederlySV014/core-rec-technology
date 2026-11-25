@@ -1,6 +1,6 @@
 # Resumen de Avance Verificado del Software
 
-**Fecha de Revisión:** 1 de Noviembre de 2026 (Zona Horaria Local: UTC-5)  
+**Fecha de Revisión:** 22 de Noviembre de 2026 (Zona Horaria Local: UTC-5)  
 **Proyecto:** Sistema Web de Gestión Comercial Multiempresa (Rec Technology)  
 **Entorno de Comprobación:** Monolito modular con base central y bases comerciales independientes en PostgreSQL 16.
 
@@ -238,15 +238,16 @@
 ## 4. Limitaciones y Verificaciones Pendientes
 
 1. **Códigos de Recuperación 2FA:** Los códigos de respaldo generados son de un solo uso (_burnable_); una vez empleados en pruebas con navegador quedan consumidos e invalidados en la base central.
-2. **Propagación de Permisos en Empresas Existentes:** Las actualizaciones en las plantillas maestras (`role_templates`) aplican automáticamente a nuevas empresas creadas con posterioridad. En empresas existentes, los roles materializados en `company_roles` deben actualizarse de manera explícita desde la interfaz de roles o mediante scripts controlados.
+2. **Propagación de Permisos en Empresas Existentes:** Las actualizaciones en las plantillas maestras (`role_templates`) aplican automáticamente a nuevas empresas creadas con posterioridad y pueden propagarse de forma idempotente a empresas existentes mediante `php artisan iam:sync-role-templates` sin sobrescribir permisos personalizados.
 3. **Agrupamiento de Conexiones:** En el entorno actual, cada solicitud al espacio empresarial abre y cierra una conexión física a PostgreSQL. El agrupamiento de conexiones (_connection pooling_ con herramientas como PgBouncer) no ha sido configurado.
+4. **Ejecución de Suites de Pruebas de Sprints 5–7 en Entorno de Testing:** Las 7 suites creadas para las Fases 20–26 (`InventoryAdvancedTest`, `PurchasesWorkflowTest`, `SalesCycleTest`, `SalesNotesAndBillingTest`, `ElectronicBillingCorrectionsTest`, `StorefrontApiIntegrationTest` y `EndToEndMultiRoleValidationTest`) están validadas estáticamente con PHPStan Nivel 7 y Pint; su ejecución completa requiere la instancia PostgreSQL de pruebas (`core_rec_testing`) activa.
 
 ---
 
 ## 5. Funcionalidades para Futuras Iteraciones
 
-Las siguientes áreas funcionales cuentan con identificadores y taxonomía de permisos registrados en la base central, para ser integradas en futuras etapas de expansión:
+Las siguientes capacidades complementarias quedan proyectadas para futuras etapas de expansión productiva:
 
-- **Compras y Proveedores:** Órdenes de compra a proveedores, recepción de mercadería y control de cuentas por pagar.
-- **Facturación Electrónica con Firma Digital:** Generación de comprobantes de pago XML (estándar UBL 2.1) con firma de certificado digital y envío directo a los servidores OSE/SUNAT.
-- **Tienda en Línea Pública:** Catálogo web para clientes finales, carrito de compras público y pasarelas de cobro con tarjeta.
+- **Firma Digital XAdES-BES en Producción SUNAT:** Incorporación de firmado criptográfico con certificado digital `.pfx`/`.p12` real sobre el XML UBL 2.1 generado por `Ubl21XmlBuilder` y homologación en entorno productivo SUNAT/OSE.
+- **Cuentas por Pagar / Cobrar y Caja Bancos:** Cronogramas de vencimiento de crédito de proveedores y clientes, conciliación bancaria y arqueo de caja por turno.
+- **Agrupamiento de Conexiones y Observabilidad:** Incorporación de PgBouncer para alta concurrencia multiempresa y paneles de monitoreo de colas y latencias.

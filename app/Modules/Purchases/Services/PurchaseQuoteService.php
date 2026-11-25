@@ -50,7 +50,7 @@ class PurchaseQuoteService
             $actor,
             $notes
         ) {
-            $nextId = (int) (PurchaseQuote::query()->lockForUpdate()->max('id') ?? 0) + 1;
+            $nextId = (int) (PurchaseQuote::query()->orderByDesc('id')->lockForUpdate()->value('id') ?? 0) + 1;
             $quoteNumber = sprintf('COTC-%06d', $nextId);
 
             $prepared = [];

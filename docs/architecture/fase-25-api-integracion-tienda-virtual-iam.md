@@ -2,7 +2,7 @@
 
 ## 1. Resumen de Arquitectura y Alcance
 
-La **Fase 25** (Sprint 10) implementa la capa de integración REST de **REC Technology CORE** para que cada empresa conecte su propia tienda virtual externa e independiente (sin incluir vistas públicas de ecommerce, carrito ni checkout dentro del CORE):
+La **Fase 25** (Sprint 7) implementa la capa de integración REST de **REC Technology CORE** para que cada empresa conecte su propia tienda virtual externa e independiente (sin incluir vistas públicas de ecommerce, carrito ni checkout dentro del CORE):
 
 - **Autenticación y Aislamiento (`AuthenticateStorefrontApiKey`):**
   - Llaves API por empresa almacenadas en `central.storefront_api_keys` con hash SHA-256 (`key_hash`) y prefijo visible (`key_prefix`).

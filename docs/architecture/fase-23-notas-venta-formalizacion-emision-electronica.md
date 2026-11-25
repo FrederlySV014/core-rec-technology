@@ -2,7 +2,7 @@
 
 ## 1. Resumen de Arquitectura y Alcance
 
-La **Fase 23** (Sprint 8) separa la operación comercial interna de la emisión tributaria electrónica mediante dos componentes coordinados en la base de datos de cada empresa (`rec_tenant_{company_id}`):
+La **Fase 23** (Sprint 6) separa la operación comercial interna de la emisión tributaria electrónica mediante dos componentes coordinados en la base de datos de cada empresa (`rec_tenant_{company_id}`):
 
 1. **Notas de Venta (`sales_notes` / `sales_note_items`):**
    - Correlativo `NV-XXXXXX`, estados `issued`, `formalized` y `cancelled`.

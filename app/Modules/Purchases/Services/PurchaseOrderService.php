@@ -49,7 +49,7 @@ class PurchaseOrderService
             $notes,
             $sourceQuote
         ) {
-            $nextId = (int) (PurchaseOrder::query()->lockForUpdate()->max('id') ?? 0) + 1;
+            $nextId = (int) (PurchaseOrder::query()->orderByDesc('id')->lockForUpdate()->value('id') ?? 0) + 1;
             $orderNumber = sprintf('OC-%06d', $nextId);
 
             $prepared = [];

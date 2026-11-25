@@ -2,7 +2,7 @@
 
 ## 1. Resumen de Arquitectura y Alcance
 
-La **Fase 24** (Sprint 9) completa el ciclo operativo y de cumplimiento de **Facturación Electrónica (`app/Modules/SunatBilling`)**:
+La **Fase 24** (Sprint 6) completa el ciclo operativo y de cumplimiento de **Facturación Electrónica (`app/Modules/SunatBilling`)**:
 
 - **Tratamiento de Errores y Reintentos (`retryEmission`):** Permite reintentar comprobantes en estado `pending` o `rejected` conservando el XML original, incrementando `attempts_count` y registrando el detalle de respuesta/CDR del proveedor.
 - **Consulta de Estados (`queryDocumentStatus`):** Consulta el estado actualizado del comprobante ante el proveedor configurado (`sunat_direct` o `pse_ose_rest`) y sincroniza el CDR.

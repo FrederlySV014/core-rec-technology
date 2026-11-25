@@ -109,7 +109,7 @@ class PurchaseReceiptService
                 ];
             }
 
-            $nextId = (int) (PurchaseReceipt::query()->lockForUpdate()->max('id') ?? 0) + 1;
+            $nextId = (int) (PurchaseReceipt::query()->orderByDesc('id')->lockForUpdate()->value('id') ?? 0) + 1;
             $receiptNumber = sprintf('REC-%06d', $nextId);
 
             /** @var PurchaseReceipt $receipt */

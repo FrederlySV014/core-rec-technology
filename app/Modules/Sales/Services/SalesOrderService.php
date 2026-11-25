@@ -71,7 +71,7 @@ class SalesOrderService
                 discountValue: $discountValue
             );
 
-            $nextId = (int) (SalesOrder::query()->lockForUpdate()->max('id') ?? 0) + 1;
+            $nextId = (int) (SalesOrder::query()->orderByDesc('id')->lockForUpdate()->value('id') ?? 0) + 1;
             $orderNumber = 'V-'.str_pad((string) $nextId, 6, '0', STR_PAD_LEFT);
 
             $shouldDeductStock = in_array($initialStatus, [SalesOrderStatus::Confirmed, SalesOrderStatus::Completed], true);

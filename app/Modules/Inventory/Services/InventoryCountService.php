@@ -246,7 +246,7 @@ class InventoryCountService
      */
     protected function generateNextCountNumber(): string
     {
-        $lastId = (int) (InventoryCount::query()->lockForUpdate()->max('id') ?? 0);
+        $lastId = (int) (InventoryCount::query()->orderByDesc('id')->lockForUpdate()->value('id') ?? 0);
 
         return sprintf('CF-%06d', $lastId + 1);
     }

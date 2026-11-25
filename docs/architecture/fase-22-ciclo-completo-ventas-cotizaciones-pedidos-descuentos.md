@@ -2,7 +2,7 @@
 
 ## 1. Resumen de Arquitectura y Alcance
 
-La **Fase 22** (Sprint 7) amplía el módulo de **Ventas (`app/Modules/Sales`)** evolucionando desde un POS inmediato hacia el ciclo comercial completo manteniendo 100% de retrocompatibilidad:
+La **Fase 22** (Sprint 5) amplía el módulo de **Ventas (`app/Modules/Sales`)** evolucionando desde un POS inmediato hacia el ciclo comercial completo manteniendo 100% de retrocompatibilidad:
 
 - **Cotizaciones de Venta (`sales_quotes` / `sales_quote_items`):** Emisión con correlativo `COTV-XXXXXX`, fecha de vigencia, precios efectivos por lista, descuentos por línea/globales y conversión atómica a Pedido (Borrador) o Venta Directa (`POST /sales/quotes/{quote}/convert`). Nunca afectan el inventario.
 - **Motor de Cálculo de Descuentos e Impuestos (`SalesCalculationService`):**

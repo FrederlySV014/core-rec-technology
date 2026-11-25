@@ -2,7 +2,7 @@
 
 ## 1. Resumen de Arquitectura y Alcance
 
-La **Fase 26** (Sprint 11 — Cierre) culmina la validación integral del **Sistema de Gestión Empresarial REC Technology CORE** cubriendo:
+La **Fase 26** (Sprint 7 — Cierre) culmina la validación integral del **Sistema de Gestión Empresarial REC Technology CORE** cubriendo:
 
 1. **Respaldo y Restauración Verificada de PostgreSQL ([`DatabaseBackupService`](file:///c:/Users/Lenovo/Documents/projects/Rec%20Technology/core-rec-technology/app/Modules/Provisioning/Services/DatabaseBackupService.php)):**
    - Respaldo de base `central` y bases comerciales `rec_tenant_{company_id}` vía `pg_dump` con generación de manifiesto JSON y checksum **SHA-256**.
