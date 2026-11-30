@@ -8,6 +8,7 @@ use App\Modules\Inventory\Models\Warehouse;
 use App\Modules\Sales\Enums\DiscountType;
 use App\Modules\Sales\Enums\PaymentMethod;
 use App\Modules\Sales\Enums\SalesNoteStatus;
+use App\Modules\SunatBilling\Models\ElectronicDocument;
 use App\Modules\Tenancy\Models\TenantModel;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -42,6 +43,7 @@ use Illuminate\Support\Carbon;
  * @property-read Warehouse $warehouse
  * @property-read PriceList|null $priceList
  * @property-read Collection<int, SalesNoteItem> $items
+ * @property-read Collection<int, ElectronicDocument> $electronicDocuments
  * @property-read User|null $user
  */
 class SalesNote extends TenantModel
@@ -132,6 +134,16 @@ class SalesNote extends TenantModel
     public function items(): HasMany
     {
         return $this->hasMany(SalesNoteItem::class, 'sales_note_id');
+    }
+
+    /**
+     * Electronic fiscal documents formalized from this sales note.
+     *
+     * @return HasMany<ElectronicDocument, $this>
+     */
+    public function electronicDocuments(): HasMany
+    {
+        return $this->hasMany(ElectronicDocument::class, 'sales_note_id');
     }
 
     /**

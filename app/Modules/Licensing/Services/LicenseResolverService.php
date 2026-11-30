@@ -34,7 +34,7 @@ class LicenseResolverService
             : null;
 
         if ($proposedEnd !== null && $proposedEnd->lessThanOrEqualTo($proposedStart)) {
-            throw new LicenseOverlapException('License expiration date including grace period must be strictly greater than start date.');
+            throw new LicenseOverlapException('La fecha de vencimiento (incluyendo días de gracia) debe ser posterior a la fecha de inicio.');
         }
 
         $existingLicenses = $company->licenses()
@@ -56,12 +56,12 @@ class LicenseResolverService
 
             if ($startsBeforeExistingEnds && $existingStartsBeforeProposedEnds) {
                 throw new LicenseOverlapException(sprintf(
-                    'Proposed license interval [%s, %s) overlaps with existing license %s [%s, %s).',
-                    $proposedStart->toIso8601String(),
-                    $proposedEnd?->toIso8601String() ?? 'infinite',
+                    'El intervalo propuesto (%s a %s) se solapa con la licencia existente %s (%s a %s).',
+                    $proposedStart->format('Y-m-d'),
+                    $proposedEnd?->format('Y-m-d') ?? 'indefinida',
                     $existing->license_key,
-                    $existingStart->toIso8601String(),
-                    $existingEnd?->toIso8601String() ?? 'infinite'
+                    $existingStart->format('Y-m-d'),
+                    $existingEnd?->format('Y-m-d') ?? 'indefinida'
                 ));
             }
         }
@@ -102,10 +102,18 @@ class LicenseResolverService
     {
         $targetTime = $at !== null ? Carbon::instance($at) : Carbon::now();
 
-        $activeLicenses = $company->licenses()
-            ->with(['modules' => fn ($query) => $query->where('status', 'active')])
-            ->where('administrative_status', LicenseAdministrativeStatus::Active->value)
-            ->get();
+        if ($company->relationLoaded('licenses')) {
+            $activeLicenses = $company->licenses
+                ->filter(fn (License $license): bool => $license->administrative_status === LicenseAdministrativeStatus::Active)
+                ->values();
+
+            $activeLicenses->loadMissing(['modules' => fn ($query) => $query->where('status', 'active')]);
+        } else {
+            $activeLicenses = $company->licenses()
+                ->with(['modules' => fn ($query) => $query->where('status', 'active')])
+                ->where('administrative_status', LicenseAdministrativeStatus::Active->value)
+                ->get();
+        }
 
         foreach ($activeLicenses as $license) {
             $start = Carbon::instance($license->starts_at);
@@ -118,7 +126,13 @@ class LicenseResolverService
 
             if ($isStarted && $isNotEnded) {
                 /** @var list<string> $enabledModuleSlugs */
-                $enabledModuleSlugs = array_values(array_map('strval', $license->modules->pluck('slug')->all()));
+                $enabledModuleSlugs = array_values(array_map(
+                    'strval',
+                    $license->modules
+                        ->filter(fn (Module $module): bool => $module->status === 'active')
+                        ->pluck('slug')
+                        ->all()
+                ));
 
                 // Check whether it is in regular active window or grace period
                 if ($expiry === null || $targetTime->lessThan($expiry)) {

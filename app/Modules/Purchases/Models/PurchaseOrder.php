@@ -35,6 +35,7 @@ use Illuminate\Support\Carbon;
  * @property-read Collection<int, PurchaseOrderItem> $items
  * @property-read Collection<int, PurchaseReceipt> $receipts
  * @property-read User|null $user
+ * @property-read User|null $approver
  */
 class PurchaseOrder extends TenantModel
 {
@@ -129,5 +130,13 @@ class PurchaseOrder extends TenantModel
     public function user(): BelongsTo
     {
         return $this->belongsTo(User::class, 'user_id');
+    }
+
+    /**
+     * @return BelongsTo<User, $this>
+     */
+    public function approver(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'approved_by');
     }
 }

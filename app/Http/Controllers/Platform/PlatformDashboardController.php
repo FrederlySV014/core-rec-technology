@@ -4,7 +4,10 @@ namespace App\Http\Controllers\Platform;
 
 use App\Http\Controllers\Controller;
 use App\Models\User;
+use App\Modules\Access\Models\CompanyRole;
+use App\Modules\Access\Models\Permission;
 use App\Modules\Access\Services\PlatformAuthorizationService;
+use App\Modules\Access\Services\PrivilegeService;
 use App\Modules\Audit\Models\CentralAuditLog;
 use App\Modules\Companies\Enums\CompanyStatus;
 use App\Modules\Companies\Models\Company;
@@ -17,6 +20,7 @@ use App\Modules\Licensing\Models\Module;
 use App\Modules\Licensing\Models\PlatformInvoice;
 use App\Modules\Licensing\Services\LicenseResolverService;
 use App\Modules\Licensing\Services\PlatformBillingService;
+use App\Modules\Licensing\Services\PlatformDunningService;
 use App\Modules\Provisioning\Enums\ProvisioningStatus;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
@@ -29,7 +33,8 @@ class PlatformDashboardController extends Controller
     public function __construct(
         protected LicenseResolverService $licenseResolver,
         protected PlatformAuthorizationService $platformAuth,
-        protected PlatformBillingService $billingService
+        protected PlatformBillingService $billingService,
+        protected PrivilegeService $privilegeService,
     ) {}
 
     /**
@@ -43,36 +48,159 @@ class PlatformDashboardController extends Controller
             return redirect()->route('login');
         }
 
-        $memberships = $user->memberships()
-            ->where('status', MembershipStatus::Active)
-            ->with(['company', 'roles'])
-            ->get()
-            ->filter(fn (Membership $m): bool => $m->company->administrative_status === CompanyStatus::Active)
-            ->map(function (Membership $membership) {
+        $allMemberships = $user->memberships()
+            ->whereIn('status', [MembershipStatus::Active->value, MembershipStatus::Suspended->value])
+            ->with([
+                'company.licenses.modules',
+                'company.databaseConnection',
+                'roles.permissions',
+            ])
+            ->get();
+
+        /** @var array<string, string> $moduleNamesBySlug */
+        $moduleNamesBySlug = Module::query()->pluck('name', 'slug')->all();
+
+        $userHasConfirmed2fa = $user->hasEnabledTwoFactorAuthentication()
+            && $user->two_factor_confirmed_at !== null;
+
+        $activeItems = collect();
+        $restrictedRaw = collect();
+
+        foreach ($allMemberships as $membership) {
+            $company = $membership->company;
+            if (
+                $membership->status === MembershipStatus::Active
+                && $company->administrative_status === CompanyStatus::Active
+            ) {
+                $activeItems->push($membership);
+            } else {
+                $restrictedRaw->push($membership);
+            }
+        }
+
+        $memberships = $activeItems
+            ->sortBy(
+                fn (Membership $m): string => mb_strtolower($m->company->trade_name ?: $m->company->legal_name),
+                SORT_NATURAL
+            )
+            ->map(function (Membership $membership) use ($moduleNamesBySlug, $userHasConfirmed2fa): array {
                 $company = $membership->company;
                 $licenseResult = $this->licenseResolver->resolveEffectiveLicense($company);
+                $isProvisioned = $company->technical_provisioning_status === ProvisioningStatus::Ready
+                    && $company->databaseConnection !== null;
+
+                $enabledModuleNames = array_map(
+                    static fn (string $slug): string => $moduleNamesBySlug[$slug] ?? $slug,
+                    $licenseResult->enabledModuleSlugs
+                );
 
                 return [
                     'id' => $membership->id,
                     'is_owner' => (bool) $membership->is_owner,
+                    'requires_two_factor_setup' => ! $userHasConfirmed2fa && $this->isMembershipPrivileged($membership),
                     'company' => [
                         'id' => $company->id,
                         'legal_name' => $company->legal_name,
                         'trade_name' => $company->trade_name,
                         'slug' => $company->slug,
                         'country_code' => $company->country_code,
+                        'tax_id_type' => $company->tax_id_type,
+                        'tax_id' => $company->tax_id,
+                        'logo_url' => $company->logoUrl(),
+                        'provisioning_status' => $company->technical_provisioning_status->value,
+                        'is_provisioned' => $isProvisioned,
                     ],
-                    'roles' => $membership->roles->map(fn ($r) => [
+                    'roles' => $membership->roles->map(fn (CompanyRole $r): array => [
                         'id' => $r->id,
                         'name' => $r->name,
                         'slug' => $r->slug,
-                    ])->values(),
+                    ])->values()->all(),
                     'license' => [
                         'status' => $licenseResult->validityStatus->value,
                         'is_read_only' => $licenseResult->isReadOnly,
                         'enabled_modules' => $licenseResult->enabledModuleSlugs,
+                        'enabled_module_names' => $enabledModuleNames,
                         'plan_name' => $licenseResult->license?->plan_name,
+                        'expires_at' => $licenseResult->license?->expires_at?->toIso8601String(),
+                        'effective_ends_at' => $licenseResult->license?->effectiveEndsAt()?->toIso8601String(),
                     ],
+                ];
+            })
+            ->values();
+
+        // Batch-resolve oldest payable B2B invoice ONLY for companies suspended where current user is owner
+        $ownerSuspendedCompanyIds = $restrictedRaw
+            ->filter(
+                fn (Membership $m): bool => $m->is_owner
+                    && $m->status === MembershipStatus::Active
+                    && $m->company->administrative_status === CompanyStatus::Suspended
+            )
+            ->pluck('company_id')
+            ->unique()
+            ->values()
+            ->all();
+
+        /** @var array<int, PlatformInvoice> $openInvoiceByCompanyId */
+        $openInvoiceByCompanyId = [];
+        if ($ownerSuspendedCompanyIds !== []) {
+            $openInvoices = PlatformInvoice::query()
+                ->whereIn('company_id', $ownerSuspendedCompanyIds)
+                ->whereIn('status', [InvoiceStatus::Pending->value, InvoiceStatus::Overdue->value])
+                ->whereNotNull('payment_token')
+                ->orderBy('due_at')
+                ->orderBy('id')
+                ->get();
+
+            foreach ($openInvoices as $openInvoice) {
+                if (! isset($openInvoiceByCompanyId[$openInvoice->company_id])) {
+                    $openInvoiceByCompanyId[$openInvoice->company_id] = $openInvoice;
+                }
+            }
+        }
+
+        $restrictedMemberships = $restrictedRaw
+            ->sortBy(
+                fn (Membership $m): string => mb_strtolower($m->company->trade_name ?: $m->company->legal_name),
+                SORT_NATURAL
+            )
+            ->map(function (Membership $membership) use ($openInvoiceByCompanyId): array {
+                $company = $membership->company;
+                $restriction = $this->resolveRestriction($membership, $company);
+
+                $isOwnerAndCompanySuspended = $membership->is_owner
+                    && $membership->status === MembershipStatus::Active
+                    && $company->administrative_status === CompanyStatus::Suspended;
+
+                $payableInvoice = $isOwnerAndCompanySuspended
+                    ? ($openInvoiceByCompanyId[$company->id] ?? null)
+                    : null;
+
+                return [
+                    'id' => $membership->id,
+                    'is_owner' => (bool) $membership->is_owner,
+                    'restriction_type' => $restriction['type'],
+                    'restriction_reason' => $restriction['reason'],
+                    'company' => [
+                        'id' => $company->id,
+                        'legal_name' => $company->legal_name,
+                        'trade_name' => $company->trade_name,
+                        'slug' => $company->slug,
+                        'country_code' => $company->country_code,
+                        'tax_id_type' => $company->tax_id_type,
+                        'tax_id' => $company->tax_id,
+                        'logo_url' => $company->logoUrl(),
+                    ],
+                    'roles' => $membership->roles->map(fn (CompanyRole $r): array => [
+                        'id' => $r->id,
+                        'name' => $r->name,
+                        'slug' => $r->slug,
+                    ])->values()->all(),
+                    'checkout_url' => $payableInvoice !== null && is_string($payableInvoice->payment_token)
+                        ? url("/pay/{$payableInvoice->payment_token}")
+                        : null,
+                    'pending_invoice_number' => $payableInvoice?->invoice_number,
+                    'pending_invoice_amount' => $payableInvoice !== null ? (float) $payableInvoice->total_amount : null,
+                    'pending_invoice_currency' => $payableInvoice?->currency_code,
                 ];
             })
             ->values();
@@ -82,6 +210,7 @@ class PlatformDashboardController extends Controller
 
         $payload = [
             'memberships' => $memberships,
+            'restrictedMemberships' => $restrictedMemberships,
             'canAccessPlatform' => $canAccessPlatform,
             'saasOverview' => $saasOverview,
         ];
@@ -94,6 +223,68 @@ class PlatformDashboardController extends Controller
     }
 
     /**
+     * Determine in memory whether an eager-loaded membership grants privileged commercial authority.
+     */
+    protected function isMembershipPrivileged(Membership $membership): bool
+    {
+        if ($membership->is_owner) {
+            return true;
+        }
+
+        foreach ($membership->roles as $role) {
+            foreach ($role->permissions as $permission) {
+                /** @var Permission $permission */
+                if (in_array($permission->slug, $this->privilegeService::PRIVILEGED_COMPANY_PERMISSIONS, true)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Classify access restriction reason without exposing internal admin notes to non-owners.
+     *
+     * @return array{type: string, reason: string}
+     */
+    protected function resolveRestriction(Membership $membership, Company $company): array
+    {
+        if ($membership->status === MembershipStatus::Suspended) {
+            return [
+                'type' => 'membership_suspended',
+                'reason' => 'Tu acceso como miembro en esta empresa se encuentra suspendido temporalmente.',
+            ];
+        }
+
+        if ($company->administrative_status === CompanyStatus::Suspended) {
+            if (str_starts_with((string) $company->status_reason, PlatformDunningService::DUNNING_REASON_PREFIX)) {
+                return [
+                    'type' => 'company_suspended_dunning',
+                    'reason' => 'Suspensión temporal automática por comprobante B2B vencido fuera del periodo de gracia.',
+                ];
+            }
+
+            return [
+                'type' => 'company_suspended',
+                'reason' => 'Esta empresa se encuentra suspendida administrativamente en la plataforma.',
+            ];
+        }
+
+        if ($company->administrative_status === CompanyStatus::Pending) {
+            return [
+                'type' => 'company_pending',
+                'reason' => 'La activación comercial de esta empresa aún se encuentra pendiente.',
+            ];
+        }
+
+        return [
+            'type' => 'company_cancelled',
+            'reason' => 'Esta empresa ha sido cancelada o dada de baja en la plataforma.',
+        ];
+    }
+
+    /**
      * Build the consolidated Executive SaaS Overview from the central database.
      *
      * @return array<string, mixed>
@@ -103,7 +294,7 @@ class PlatformDashboardController extends Controller
         $financial = $this->billingService->calculateFinancialSummary();
 
         $companies = Company::query()
-            ->with(['databaseConnection'])
+            ->with(['databaseConnection', 'licenses.modules'])
             ->orderBy('legal_name')
             ->get();
 

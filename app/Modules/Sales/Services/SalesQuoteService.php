@@ -39,7 +39,8 @@ class SalesQuoteService
         DiscountType $discountType = DiscountType::None,
         float $discountValue = 0.0,
         ?User $actor = null,
-        ?string $notes = null
+        ?string $notes = null,
+        ?string $defaultCurrency = null
     ): SalesQuote {
         return DB::connection($warehouse->getConnectionName())->transaction(function () use (
             $warehouse,
@@ -50,7 +51,8 @@ class SalesQuoteService
             $discountType,
             $discountValue,
             $actor,
-            $notes
+            $notes,
+            $defaultCurrency
         ) {
             $calculated = $this->calculationService->calculate(
                 itemsData: $itemsData,
@@ -68,7 +70,7 @@ class SalesQuoteService
                 'customer_id' => $customer?->id,
                 'warehouse_id' => $warehouse->id,
                 'price_list_id' => $priceList?->id,
-                'currency_code' => $priceList ? $priceList->currency_code : 'PEN',
+                'currency_code' => $priceList !== null ? $priceList->currency_code : ($defaultCurrency ?? 'PEN'),
                 'valid_until' => $validUntil,
                 'discount_type' => $calculated['discount_type'],
                 'discount_value' => $calculated['discount_value'],
@@ -115,9 +117,12 @@ class SalesQuoteService
         PaymentMethod $paymentMethod = PaymentMethod::Cash,
         ?User $actor = null
     ): SalesOrder {
-        return DB::connection($quote->getConnectionName())->transaction(function () use ($quote, $targetStatus, $paymentMethod, $actor) {
+        $expiredQuoteNumber = null;
+
+        /** @var SalesOrder|null $order */
+        $order = DB::connection($quote->getConnectionName())->transaction(function () use ($quote, $targetStatus, $paymentMethod, $actor, &$expiredQuoteNumber): ?SalesOrder {
             /** @var SalesQuote $lockedQuote */
-            $lockedQuote = SalesQuote::with(['customer', 'warehouse', 'priceList', 'items'])
+            $lockedQuote = SalesQuote::with(['customer', 'warehouse', 'priceList', 'items.product'])
                 ->where('id', $quote->id)
                 ->lockForUpdate()
                 ->firstOrFail();
@@ -126,6 +131,35 @@ class SalesQuoteService
                 throw ValidationException::withMessages([
                     'status' => "La cotización {$lockedQuote->quote_number} no puede convertirse en su estado actual ({$lockedQuote->status->label()}).",
                 ]);
+            }
+
+            if ($lockedQuote->valid_until !== null && $lockedQuote->valid_until->lt(now()->startOfDay())) {
+                $lockedQuote->update([
+                    'status' => SalesQuoteStatus::Expired,
+                ]);
+                $expiredQuoteNumber = $lockedQuote->quote_number;
+
+                return null;
+            }
+
+            if (! $lockedQuote->warehouse->is_active) {
+                throw ValidationException::withMessages([
+                    'warehouse_id' => 'La sede o almacén asociado a esta cotización se encuentra inactivo.',
+                ]);
+            }
+
+            if ($lockedQuote->customer !== null && ! $lockedQuote->customer->is_active) {
+                throw ValidationException::withMessages([
+                    'customer_id' => 'El cliente asociado a esta cotización se encuentra inactivo.',
+                ]);
+            }
+
+            foreach ($lockedQuote->items as $item) {
+                if (! $item->product->is_active) {
+                    throw ValidationException::withMessages([
+                        'items' => "El producto {$item->product->name} ({$item->product->sku}) se encuentra inactivo y no puede convertirse.",
+                    ]);
+                }
             }
 
             $itemsData = array_values($lockedQuote->items->map(fn ($item): array => [
@@ -147,7 +181,8 @@ class SalesQuoteService
                 discountType: $lockedQuote->discount_type,
                 discountValue: (float) $lockedQuote->discount_value,
                 initialStatus: $targetStatus,
-                sourceQuote: $lockedQuote
+                sourceQuote: $lockedQuote,
+                defaultCurrency: $lockedQuote->currency_code
             );
 
             $lockedQuote->update([
@@ -155,6 +190,48 @@ class SalesQuoteService
             ]);
 
             return $order;
+        });
+
+        if (! $order instanceof SalesOrder) {
+            throw ValidationException::withMessages([
+                'status' => "La cotización {$expiredQuoteNumber} está vencida y no puede convertirse en venta.",
+            ]);
+        }
+
+        return $order;
+    }
+
+    /**
+     * Reject an active sales quote so it can no longer be converted.
+     *
+     * @throws ValidationException
+     */
+    public function rejectQuote(SalesQuote $quote, ?User $actor = null): SalesQuote
+    {
+        return DB::connection($quote->getConnectionName())->transaction(function () use ($quote) {
+            /** @var SalesQuote $lockedQuote */
+            $lockedQuote = SalesQuote::with(['customer', 'warehouse', 'priceList', 'items.unitOfMeasure'])
+                ->where('id', $quote->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if ($lockedQuote->status === SalesQuoteStatus::Converted) {
+                throw ValidationException::withMessages([
+                    'status' => "La cotización {$lockedQuote->quote_number} ya fue convertida en venta y no puede rechazarse.",
+                ]);
+            }
+
+            if ($lockedQuote->status === SalesQuoteStatus::Rejected) {
+                throw ValidationException::withMessages([
+                    'status' => "La cotización {$lockedQuote->quote_number} ya se encuentra rechazada.",
+                ]);
+            }
+
+            $lockedQuote->update([
+                'status' => SalesQuoteStatus::Rejected,
+            ]);
+
+            return $lockedQuote->load(['customer', 'warehouse', 'priceList', 'items.unitOfMeasure']);
         });
     }
 }

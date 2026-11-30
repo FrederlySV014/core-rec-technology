@@ -9,8 +9,8 @@ La **Fase 20** (Sprint 5) consolida el módulo de **Gestión de Inventarios (`ap
 - **Conteos Físicos y Conciliación (`inventory_counts` e `inventory_count_items`):** Ciclo completo de toma de inventario físico por almacén (`in_progress → completed / cancelled`) con correlativo secuencial (`CF-000001`), captura del stock teórico, ingreso de cantidades físicas, recálculo contra stock en vivo al cierre y generación automática de movimientos `count_in`/`count_out` únicamente por las diferencias detectadas.
 - **Alertas de Stock Multinivel (`ProductStock`):** Configuración de umbrales mínimos y máximos por producto y almacén (`POST /app/{company:slug}/inventory/thresholds`), con clasificación automática de alertas en tres niveles: `out_of_stock` (agotado), `low_stock` (bajo mínimo) y `over_stock` (sobrestock).
 - **Kardex Filtrable y Auditoría de Consistencia Matemática (`verifyConsistency`):** Filtros en el Kardex por almacén, tipo de movimiento y rango de fechas, junto con un verificador de integridad (`GET /app/{company:slug}/inventory/consistency`) que valida dos invariantes:
-  1. **Integridad de cadena cronológica:** cada movimiento cumple `previous_quantity == saldo_anterior` y `new_quantity == previous_quantity ± quantity`.
-  2. **Cuadre de saldos:** el balance final reconstruido desde el Kardex coincide exactamente con `product_stocks.current_quantity`.
+    1. **Integridad de cadena cronológica:** cada movimiento cumple `previous_quantity == saldo_anterior` y `new_quantity == previous_quantity ± quantity`.
+    2. **Cuadre de saldos:** el balance final reconstruido desde el Kardex coincide exactamente con `product_stocks.current_quantity`.
 
 ---
 
@@ -27,18 +27,18 @@ Migración: [`2026_11_21_000010_create_inventory_counts_tables.php`](file:///c:/
 ## 3. Servicios de Dominio y Endpoints
 
 - [`InventoryStockService.php`](file:///c:/Users/Lenovo/Documents/projects/Rec%20Technology/core-rec-technology/app/Modules/Inventory/Services/InventoryStockService.php):
-  - `recordReturn()`: registra devoluciones de cliente o proveedor validando disponibilidad de stock en salidas.
-  - `verifyConsistency()`: audita pares `(product_id, warehouse_id)` y reporta cualquier discrepancia (`chain_previous_mismatch`, `movement_math_mismatch`, `stock_balance_mismatch`).
-  - `setThresholds()`: valida y persiste límites `min_quantity` y `max_quantity`.
+    - `recordReturn()`: registra devoluciones de cliente o proveedor validando disponibilidad de stock en salidas.
+    - `verifyConsistency()`: audita pares `(product_id, warehouse_id)` y reporta cualquier discrepancia (`chain_previous_mismatch`, `movement_math_mismatch`, `stock_balance_mismatch`).
+    - `setThresholds()`: valida y persiste límites `min_quantity` y `max_quantity`.
 - [`InventoryCountService.php`](file:///c:/Users/Lenovo/Documents/projects/Rec%20Technology/core-rec-technology/app/Modules/Inventory/Services/InventoryCountService.php):
-  - `startCount()`, `updateCountItems()`, `completeCount()` y `cancelCount()` protegidos con transacciones y `lockForUpdate()`.
+    - `startCount()`, `updateCountItems()`, `completeCount()` y `cancelCount()` protegidos con transacciones y `lockForUpdate()`.
 - **Rutas registradas en [`routes/web.php`](file:///c:/Users/Lenovo/Documents/projects/Rec%20Technology/core-rec-technology/routes/web.php)** bajo `/app/{company:slug}/inventory`:
-  - `POST /adjust` (ajustes y devoluciones) — permiso `inventory.stock.adjust,mutable`
-  - `POST /transfer` (transferencia entre almacenes) — permiso `inventory.stock.adjust,mutable`
-  - `POST /thresholds` (umbrales mín/máx) — permiso `inventory.stock.adjust,mutable`
-  - `GET /kardex/{product}` (Kardex con filtros + consistencia del producto) — permiso `inventory.stock.view,read_only`
-  - `GET /consistency` (auditoría global/filtrada de consistencia) — permiso `inventory.stock.view,read_only`
-  - `POST /counts`, `GET /counts/{count}`, `PUT /counts/{count}/items`, `POST /counts/{count}/complete`, `POST /counts/{count}/cancel`.
+    - `POST /adjust` (ajustes y devoluciones) — permiso `inventory.stock.adjust,mutable`
+    - `POST /transfer` (transferencia entre almacenes) — permiso `inventory.stock.adjust,mutable`
+    - `POST /thresholds` (umbrales mín/máx) — permiso `inventory.stock.adjust,mutable`
+    - `GET /kardex/{product}` (Kardex con filtros + consistencia del producto) — permiso `inventory.stock.view,read_only`
+    - `GET /consistency` (auditoría global/filtrada de consistencia) — permiso `inventory.stock.view,read_only`
+    - `POST /counts`, `GET /counts/{count}`, `PUT /counts/{count}/items`, `POST /counts/{count}/complete`, `POST /counts/{count}/cancel`.
 
 ---
 

@@ -14,12 +14,28 @@ class UpdateSupplierRequest extends FormRequest
         return true;
     }
 
+    protected function prepareForValidation(): void
+    {
+        $nullableStrings = ['document_number', 'trade_name', 'email', 'phone', 'address', 'contact_name'];
+        foreach ($nullableStrings as $field) {
+            if ($this->has($field) && is_string($this->input($field))) {
+                $trimmed = trim($this->input($field));
+                $this->merge([$field => $trimmed !== '' ? $trimmed : null]);
+            }
+        }
+
+        if ($this->has('name') && is_string($this->input('name'))) {
+            $this->merge(['name' => trim($this->input('name'))]);
+        }
+    }
+
     /**
      * @return array<string, mixed>
      */
     public function rules(): array
     {
-        $supplierId = (int) $this->route('supplier');
+        $supplierParam = $this->route('supplier');
+        $supplierId = $supplierParam instanceof Supplier ? $supplierParam->id : (int) $supplierParam;
         $docType = (string) $this->input('document_type', DocumentType::Ruc->value);
 
         return [

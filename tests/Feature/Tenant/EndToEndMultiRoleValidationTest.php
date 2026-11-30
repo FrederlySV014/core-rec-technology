@@ -144,14 +144,14 @@ describe('End-to-End Multi-Role Validation, Isolation, Integration Errors & Back
 
         // 1. Cross-company isolation: Owner of Company A gets 404 on Company B
         $this->actingAs($ownerA)
-            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->withSession(['auth.2fa_passed' => true])
             ->getJson("/app/{$companyB->slug}/inventory")
             ->assertStatus(404);
 
         // 2. Role matrix enforcement on Company A
         // Warehouse keeper can manage warehouses but gets 403 on sales & storefront API keys
         $whResp = $this->actingAs($keeperA)
-            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->withSession(['auth.2fa_passed' => true])
             ->postJson("/app/{$companyA->slug}/inventory/warehouses", [
                 'name' => 'Almacén QA Alpha',
                 'code' => 'ALM-QA',
@@ -159,28 +159,28 @@ describe('End-to-End Multi-Role Validation, Isolation, Integration Errors & Back
         $warehouseId = $whResp->json('warehouse.id');
 
         $this->actingAs($keeperA)
-            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->withSession(['auth.2fa_passed' => true])
             ->postJson("/app/{$companyA->slug}/sales", [])
             ->assertStatus(403);
 
         $this->actingAs($keeperA)
-            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->withSession(['auth.2fa_passed' => true])
             ->postJson("/app/{$companyA->slug}/integrations/storefront/keys", ['name' => 'No permitido'])
             ->assertStatus(403);
 
         // Sales cashier gets 403 on purchases, inventory adjustments, and billing void
         $this->actingAs($cashierA)
-            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->withSession(['auth.2fa_passed' => true])
             ->postJson("/app/{$companyA->slug}/purchases/orders", [])
             ->assertStatus(403);
 
         $this->actingAs($cashierA)
-            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->withSession(['auth.2fa_passed' => true])
             ->postJson("/app/{$companyA->slug}/inventory/adjust", [])
             ->assertStatus(403);
 
         $this->actingAs($cashierA)
-            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->withSession(['auth.2fa_passed' => true])
             ->postJson("/app/{$companyA->slug}/billing/documents/1/void", ['reason' => 'No autorizado'])
             ->assertStatus(403);
 
@@ -200,11 +200,11 @@ describe('End-to-End Multi-Role Validation, Isolation, Integration Errors & Back
         $manager->disconnect();
 
         // 4. Admin creates supplier, PO (10 units), approves, and receives 6 units -> stock = 6
-        $sup = $this->actingAs($adminA)->withSession(['company_2fa_verified_at' => now()->timestamp])
+        $sup = $this->actingAs($adminA)->withSession(['auth.2fa_passed' => true])
             ->postJson("/app/{$companyA->slug}/purchases/suppliers", ['document_type' => 'ruc', 'name' => 'Mayorista QA S.A.C.'])
             ->assertCreated();
 
-        $po = $this->actingAs($adminA)->withSession(['company_2fa_verified_at' => now()->timestamp])
+        $po = $this->actingAs($adminA)->withSession(['auth.2fa_passed' => true])
             ->postJson("/app/{$companyA->slug}/purchases/orders", [
                 'supplier_id' => $sup->json('supplier.id'),
                 'warehouse_id' => $warehouseId,
@@ -214,18 +214,18 @@ describe('End-to-End Multi-Role Validation, Isolation, Integration Errors & Back
         $poId = $po->json('order.id');
         $poItemId = $po->json('order.items.0.id');
 
-        $this->actingAs($adminA)->withSession(['company_2fa_verified_at' => now()->timestamp])
+        $this->actingAs($adminA)->withSession(['auth.2fa_passed' => true])
             ->postJson("/app/{$companyA->slug}/purchases/orders/{$poId}/approve")
             ->assertOk();
 
-        $this->actingAs($adminA)->withSession(['company_2fa_verified_at' => now()->timestamp])
+        $this->actingAs($adminA)->withSession(['auth.2fa_passed' => true])
             ->postJson("/app/{$companyA->slug}/purchases/orders/{$poId}/receipts", [
                 'items' => [['purchase_order_item_id' => $poItemId, 'received_quantity' => 6]],
             ])->assertCreated()
             ->assertJsonPath('order_status', 'partially_received');
 
         // 5. Cashier sells 2 units -> stock = 4
-        $sale = $this->actingAs($cashierA)->withSession(['company_2fa_verified_at' => now()->timestamp])
+        $sale = $this->actingAs($cashierA)->withSession(['auth.2fa_passed' => true])
             ->postJson("/app/{$companyA->slug}/sales", [
                 'warehouse_id' => $warehouseId,
                 'customer_id' => $rucCustomer->id,
@@ -234,7 +234,7 @@ describe('End-to-End Multi-Role Validation, Isolation, Integration Errors & Back
             ])->assertCreated();
 
         // 6. Owner configures PSE/OSE; first Factura emission fails (503 -> rejected), retry succeeds
-        $this->actingAs($ownerA)->withSession(['company_2fa_verified_at' => now()->timestamp])
+        $this->actingAs($ownerA)->withSession(['auth.2fa_passed' => true])
             ->putJson("/app/{$companyA->slug}/billing/settings", [
                 'provider' => 'pse_ose_rest',
                 'environment' => 'beta',
@@ -244,19 +244,52 @@ describe('End-to-End Multi-Role Validation, Isolation, Integration Errors & Back
                 'pse_api_token' => 'qa-token',
             ])->assertOk();
 
-        $docResp = $this->actingAs($cashierA)->withSession(['company_2fa_verified_at' => now()->timestamp])
+        $docResp = $this->actingAs($cashierA)->withSession(['auth.2fa_passed' => true])
             ->postJson("/app/{$companyA->slug}/billing/orders/{$sale->json('order.id')}/issue", [
                 'document_type' => '01',
             ])->assertCreated()
             ->assertJsonPath('document.status', 'rejected');
 
-        $this->actingAs($adminA)->withSession(['company_2fa_verified_at' => now()->timestamp])
+        $this->actingAs($adminA)->withSession(['auth.2fa_passed' => true])
             ->postJson("/app/{$companyA->slug}/billing/documents/{$docResp->json('document.id')}/retry")
             ->assertOk()
             ->assertJsonPath('document.status', 'accepted')
             ->assertJsonPath('document.attempts_count', 2);
 
-        // 7. Final Kardex consistency check
+        // 7. Workspace & Reports integration check + non-analyst role rejection on Reports
+        $this->actingAs($ownerA)
+            ->withSession(['auth.2fa_passed' => true])
+            ->get("/app/{$companyA->slug}")
+            ->assertOk()
+            ->assertInertia(fn ($page) => $page
+                ->component('company/workspace')
+                ->where('metrics.today_sales_count', 1)
+                ->where('metrics.total_stock_units', fn ($val) => (float) $val === 4.0)
+                ->where('permissions.can_view_reports', true)
+            );
+
+        $this->actingAs($ownerA)
+            ->withSession(['auth.2fa_passed' => true])
+            ->get("/app/{$companyA->slug}/reports")
+            ->assertOk()
+            ->assertInertia(fn ($page) => $page
+                ->component('company/reports/index')
+                ->where('sales_report.summary.orders_count', 1)
+                ->where('inventory_report.summary.total_units', fn ($val) => (float) $val === 4.0)
+                ->where('sunat_report.summary.accepted_count', 1)
+            );
+
+        $this->actingAs($cashierA)
+            ->withSession(['auth.2fa_passed' => true])
+            ->get("/app/{$companyA->slug}/reports")
+            ->assertForbidden();
+
+        $this->actingAs($keeperA)
+            ->withSession(['auth.2fa_passed' => true])
+            ->get("/app/{$companyA->slug}/reports")
+            ->assertForbidden();
+
+        // 8. Final Kardex consistency check
         $manager->connect($companyA);
         expect((float) ProductStock::where('product_id', $product->id)->value('current_quantity'))->toBe(4.0)
             ->and(app(InventoryStockService::class)->verifyConsistency()['is_consistent'])->toBeTrue();

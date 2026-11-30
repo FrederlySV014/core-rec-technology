@@ -27,13 +27,13 @@ class ProductImageController extends Controller
         $prod = Product::findOrFail((int) $product);
 
         $request->validate([
-            'image' => ['required', 'image', 'mimes:jpeg,jpg,png,webp,svg', 'max:5120'],
+            'image' => ['required', 'image', 'mimes:jpeg,jpg,png,webp', 'max:5120'],
             'alt_text' => ['nullable', 'string', 'max:255'],
             'is_primary' => ['sometimes', 'boolean'],
         ], [
             'image.required' => 'Debe seleccionar un archivo de imagen.',
             'image.image' => 'El archivo seleccionado debe ser una imagen válida.',
-            'image.mimes' => 'El formato debe ser JPEG, PNG, WEBP o SVG.',
+            'image.mimes' => 'El formato debe ser JPEG, PNG o WEBP.',
             'image.max' => 'El tamaño máximo de la imagen es 5MB.',
         ]);
 

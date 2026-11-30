@@ -203,6 +203,7 @@ class License extends Model
 
         return match ($this->billing_cycle) {
             BillingCycle::Annual => round($net / 12, 2),
+            BillingCycle::OneTime => 0.0,
             default => $net,
         };
     }

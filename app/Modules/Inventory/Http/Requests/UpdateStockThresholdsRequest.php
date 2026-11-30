@@ -6,6 +6,7 @@ use App\Modules\Catalog\Models\Product;
 use App\Modules\Inventory\Models\Warehouse;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\Validator;
 
 class UpdateStockThresholdsRequest extends FormRequest
 {
@@ -47,5 +48,25 @@ class UpdateStockThresholdsRequest extends FormRequest
             'min_quantity.min' => 'El stock mínimo no puede ser negativo.',
             'max_quantity.gte' => 'El stock máximo debe ser mayor o igual al stock mínimo.',
         ];
+    }
+
+    /**
+     * Reject stock threshold configuration for intangible service products.
+     */
+    public function withValidator(Validator $validator): void
+    {
+        $validator->after(function (Validator $validator): void {
+            if ($validator->errors()->has('product_id')) {
+                return;
+            }
+
+            $product = Product::find((int) $this->input('product_id'));
+            if ($product !== null && ! $product->item_type->isPhysical()) {
+                $validator->errors()->add(
+                    'product_id',
+                    'Los servicios intangibles no admiten umbrales de stock físico.'
+                );
+            }
+        });
     }
 }

@@ -327,7 +327,12 @@ class Product extends TenantModel
         return $query->where(function (Builder $q) use ($term) {
             $q->where('sku', 'ilike', $term)
                 ->orWhere('name', 'ilike', $term)
-                ->orWhere('barcode', 'ilike', $term);
+                ->orWhere('barcode', 'ilike', $term)
+                ->orWhereHas('presentations', function (Builder $p) use ($term) {
+                    $p->where('barcode', 'ilike', $term)
+                        ->orWhere('name', 'ilike', $term);
+                })
+                ->orWhereRaw('CAST(attributes AS TEXT) ILIKE ?', [$term]);
         });
     }
 }

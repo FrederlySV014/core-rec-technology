@@ -72,8 +72,9 @@ class SeedDemoEnvironmentCommand extends Command
             [
                 'legal_name' => 'Andina Store S.A.C.',
                 'trade_name' => 'Andina Store',
-                'tax_id' => '20601234567',
+                'tax_id' => '20601234565',
                 'tax_id_type' => 'RUC',
+                'taxpayer_type' => 'legal_entity',
                 'contact_email' => 'contacto@andina-store.pe',
                 'country_code' => 'PE',
                 'administrative_status' => CompanyStatus::Active,
@@ -101,8 +102,9 @@ class SeedDemoEnvironmentCommand extends Command
             [
                 'legal_name' => 'Pacific Retail S.A.C.',
                 'trade_name' => 'Pacific Retail',
-                'tax_id' => '20609876543',
+                'tax_id' => '20609876541',
                 'tax_id_type' => 'RUC',
+                'taxpayer_type' => 'legal_entity',
                 'contact_email' => 'contacto@pacific-retail.pe',
                 'country_code' => 'PE',
                 'administrative_status' => CompanyStatus::Active,
@@ -130,8 +132,9 @@ class SeedDemoEnvironmentCommand extends Command
             [
                 'legal_name' => 'Gracia Retail S.A.C.',
                 'trade_name' => 'Gracia Retail',
-                'tax_id' => '20605555555',
+                'tax_id' => '20605555552',
                 'tax_id_type' => 'RUC',
+                'taxpayer_type' => 'legal_entity',
                 'contact_email' => 'contacto@gracia-retail.pe',
                 'country_code' => 'PE',
                 'administrative_status' => CompanyStatus::Active,
@@ -159,8 +162,9 @@ class SeedDemoEnvironmentCommand extends Command
             [
                 'legal_name' => 'Vencida Corp S.A.C.',
                 'trade_name' => 'Vencida Corp',
-                'tax_id' => '20604444444',
+                'tax_id' => '20604444447',
                 'tax_id_type' => 'RUC',
+                'taxpayer_type' => 'legal_entity',
                 'contact_email' => 'contacto@vencida-corp.pe',
                 'country_code' => 'PE',
                 'administrative_status' => CompanyStatus::Active,

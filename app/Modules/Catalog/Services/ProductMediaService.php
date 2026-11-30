@@ -53,6 +53,97 @@ class ProductMediaService
     }
 
     /**
+     * Store multiple uploaded product images and assign primary cover safely.
+     *
+     * @param  list<UploadedFile>  $files
+     * @return list<ProductImage>
+     */
+    public function storeMultipleImages(
+        Company $company,
+        Product $product,
+        array $files,
+        int $primaryIndex = 0
+    ): array {
+        if ($files === []) {
+            return [];
+        }
+
+        $safePrimaryIndex = ($primaryIndex >= 0 && $primaryIndex < count($files))
+            ? $primaryIndex
+            : 0;
+
+        $stored = [];
+        $index = 0;
+        foreach ($files as $file) {
+            $stored[] = $this->storeImage(
+                $company,
+                $product,
+                $file,
+                null,
+                $index === $safePrimaryIndex
+            );
+            $index++;
+        }
+
+        return $stored;
+    }
+
+    /**
+     * Clone physical image files and metadata from one product to another so each variant can evolve independently.
+     *
+     * @return list<ProductImage>
+     */
+    public function cloneImagesToProduct(Company $company, Product $sourceProduct, Product $targetProduct): array
+    {
+        $sourceImages = $sourceProduct->images()
+            ->orderBy('sort_order')
+            ->orderBy('id')
+            ->get();
+
+        $cloned = [];
+        foreach ($sourceImages as $sourceImage) {
+            $extension = pathinfo($sourceImage->file_path, PATHINFO_EXTENSION) ?: 'jpg';
+            $filename = Str::random(32).'.'.$extension;
+            $targetPath = "companies/{$company->id}/products/{$targetProduct->id}/{$filename}";
+
+            if (! Storage::disk('public')->exists($sourceImage->file_path)) {
+                continue;
+            }
+
+            if (! Storage::disk('public')->copy($sourceImage->file_path, $targetPath)) {
+                continue;
+            }
+
+            $cloned[] = ProductImage::create([
+                'product_id' => $targetProduct->id,
+                'file_path' => $targetPath,
+                'file_name' => $sourceImage->file_name,
+                'file_size' => $sourceImage->file_size,
+                'mime_type' => $sourceImage->mime_type,
+                'is_primary' => (bool) $sourceImage->is_primary,
+                'sort_order' => (int) $sourceImage->sort_order,
+                'alt_text' => $targetProduct->name,
+            ]);
+        }
+
+        return $cloned;
+    }
+
+    /**
+     * Clean up stored image paths on disk when an enclosing transaction fails.
+     *
+     * @param  list<string>  $paths
+     */
+    public function deleteStoredPaths(array $paths): void
+    {
+        foreach ($paths as $path) {
+            if ($path !== '' && Storage::disk('public')->exists($path)) {
+                Storage::disk('public')->delete($path);
+            }
+        }
+    }
+
+    /**
      * Set an existing image as primary for the product.
      */
     public function setPrimaryImage(ProductImage $image): void

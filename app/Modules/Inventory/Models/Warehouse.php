@@ -7,6 +7,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 
 /**
  * @property int $id
@@ -102,13 +103,15 @@ class Warehouse extends TenantModel
      */
     public function markAsDefault(): void
     {
-        static::where('id', '!=', $this->id)
-            ->where('is_default', true)
-            ->update(['is_default' => false]);
+        DB::connection('tenant')->transaction(function (): void {
+            static::where('id', '!=', $this->id)
+                ->where('is_default', true)
+                ->update(['is_default' => false]);
 
-        $this->update([
-            'is_default' => true,
-            'is_active' => true,
-        ]);
+            $this->update([
+                'is_default' => true,
+                'is_active' => true,
+            ]);
+        });
     }
 }

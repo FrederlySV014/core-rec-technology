@@ -1,15 +1,30 @@
-import { Head, router, useForm } from '@inertiajs/react';
+import { Head, Link, setLayoutProps, useForm } from '@inertiajs/react';
 import {
+    Activity,
     ArrowLeft,
-    Building2,
-    CheckCircle2,
+    Copy,
+    DollarSign,
     Globe,
     KeyRound,
     Plus,
-    Trash2,
-    XCircle,
+    ShoppingBag,
+    ShoppingCart,
 } from 'lucide-react';
-import { type FormEventHandler, useState } from 'react';
+import { type FormEventHandler, useEffect, useState } from 'react';
+import { toast } from 'sonner';
+import { ApiDocsTab } from '@/components/company/integrations/api-docs-tab';
+import { ApiKeysTab } from '@/components/company/integrations/api-keys-tab';
+import { OnlineOrdersTab } from '@/components/company/integrations/online-orders-tab';
+import {
+    DEFAULT_STOREFRONT_CURRENCY,
+    formatIntegrationMoney,
+    type ApiKeyItem,
+    type OnlineOrderSummary,
+    type StorefrontCompany,
+    type StorefrontPriceListOption,
+    type StorefrontStats,
+    type StorefrontWarehouseOption,
+} from '@/components/company/integrations/types';
 import InputError from '@/components/input-error';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -24,28 +39,18 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-
-interface ApiKeyItem {
-    id: number;
-    name: string;
-    key_prefix: string;
-    default_warehouse_id: number | null;
-    default_price_list_id: number | null;
-    is_active: boolean;
-    last_used_at: string | null;
-    expires_at: string | null;
-    created_at: string;
-}
+import { workspace } from '@/routes/company';
+import { index as storefrontIndexRoute } from '@/routes/company/integrations/storefront';
+import { store as storeKeyRoute } from '@/routes/company/integrations/storefront/keys';
+import { index as salesIndexRoute } from '@/routes/company/sales';
 
 interface StorefrontProps {
-    company: {
-        legal_name: string;
-        trade_name: string | null;
-        slug: string;
-    };
+    company: StorefrontCompany;
     api_keys: ApiKeyItem[];
-    warehouses: Array<{ id: number; name: string; code: string }>;
-    price_lists: Array<{ id: number; name: string; currency_code: string }>;
+    online_orders?: OnlineOrderSummary[];
+    warehouses: StorefrontWarehouseOption[];
+    price_lists: StorefrontPriceListOption[];
+    stats?: StorefrontStats;
     api_base_url: string;
     plain_token?: string | null;
     is_read_only?: boolean;
@@ -54,83 +59,160 @@ interface StorefrontProps {
 export default function StorefrontIntegration({
     company,
     api_keys,
+    online_orders = [],
     warehouses,
     price_lists,
+    stats,
     api_base_url,
     plain_token = null,
     is_read_only = false,
 }: StorefrontProps) {
+    const [activeTab, setActiveTab] = useState<'keys' | 'orders' | 'docs'>(
+        'keys',
+    );
     const [createModalOpen, setCreateModalOpen] = useState(false);
+
+    const displayName = company.trade_name || company.legal_name;
+    const companyCurrency = company.currency ?? DEFAULT_STOREFRONT_CURRENCY;
+
+    useEffect(() => {
+        setLayoutProps({
+            breadcrumbs: [
+                {
+                    title: displayName,
+                    href: workspace.url(company.slug),
+                },
+                {
+                    title: 'API Tienda Virtual',
+                    href: storefrontIndexRoute.url(company.slug),
+                },
+            ],
+        });
+    }, [company.slug, displayName]);
 
     const keyForm = useForm({
         name: '',
         default_warehouse_id: warehouses[0] ? String(warehouses[0].id) : '',
         default_price_list_id: price_lists[0] ? String(price_lists[0].id) : '',
+        expires_at: '',
     });
 
     const submitKey: FormEventHandler = (e) => {
         e.preventDefault();
-        keyForm.post(`/app/${company.slug}/integrations/storefront/keys`, {
+        keyForm.post(storeKeyRoute.url(company.slug), {
             preserveScroll: true,
             onSuccess: () => {
+                toast.success('Credencial API generada exitosamente.');
                 setCreateModalOpen(false);
-                keyForm.reset('name');
+                keyForm.reset('name', 'expires_at');
+            },
+            onError: (errs) => {
+                toast.error(
+                    Object.values(errs)[0] ||
+                        'No se pudo generar la credencial API.',
+                );
             },
         });
     };
 
+    const copyToken = () => {
+        if (!plain_token) {
+            return;
+        }
+        navigator.clipboard
+            ?.writeText(plain_token)
+            .then(() => toast.success('Token API copiado al portapapeles.'))
+            .catch(() => toast.error('No se pudo copiar el token.'));
+    };
+
+    const effectiveStats: StorefrontStats = stats ?? {
+        active_keys_count: api_keys.filter((k) => k.is_active && !k.is_expired)
+            .length,
+        total_keys_count: api_keys.length,
+        online_orders_count: online_orders.length,
+        online_orders_month_total: online_orders.reduce(
+            (acc, o) => (o.status !== 'cancelled' ? acc + o.total_amount : acc),
+            0,
+        ),
+    };
+
     return (
         <>
-            <Head title={`API Tienda Virtual - ${company.legal_name}`} />
+            <Head title={`API Tienda Virtual - ${displayName}`} />
 
             <div className="flex flex-col gap-6 p-6">
+                {/* Header */}
                 <div className="flex flex-col gap-4 border-b pb-4 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="flex items-center gap-3">
-                        <Button
-                            variant="ghost"
-                            size="icon"
-                            onClick={() => router.visit(`/app/${company.slug}`)}
-                        >
-                            <ArrowLeft className="h-5 w-5" />
-                        </Button>
-                        <div>
-                            <div className="flex items-center gap-2">
-                                <h1 className="text-2xl font-bold tracking-tight">
-                                    API de Integración — Tienda Virtual
-                                </h1>
-                                <Badge
-                                    variant="outline"
-                                    className="font-mono text-xs"
-                                >
-                                    REST v1
-                                </Badge>
-                            </div>
-                            <p className="mt-0.5 flex items-center gap-1.5 text-sm text-muted-foreground">
-                                <Building2 className="h-3.5 w-3.5" />
-                                {company.legal_name} • {company.slug}
-                            </p>
+                    <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                            <Globe className="h-5 w-5 text-primary" />
+                            <h1 className="text-2xl font-bold tracking-tight">
+                                Integración API — Tienda Virtual
+                            </h1>
+                            <Badge
+                                variant="outline"
+                                className="font-mono text-xs"
+                            >
+                                REST v1
+                            </Badge>
                         </div>
+                        <p className="mt-1 text-sm text-muted-foreground">
+                            {company.legal_name} • Sincronización omnicanal de
+                            catálogo, imágenes, stock y pedidos ecommerce
+                        </p>
                     </div>
 
-                    {!is_read_only && (
-                        <Button
-                            onClick={() => setCreateModalOpen(true)}
-                            className="gap-1.5"
-                        >
-                            <Plus className="h-4 w-4" />
-                            Generar Credencial API
+                    <div className="flex flex-wrap items-center gap-2">
+                        <Button variant="outline" size="sm" asChild>
+                            <Link
+                                href={workspace.url(company.slug)}
+                                className="gap-1.5"
+                            >
+                                <ArrowLeft className="h-4 w-4" />
+                                Espacio Comercial
+                            </Link>
                         </Button>
-                    )}
+                        <Button variant="outline" size="sm" asChild>
+                            <Link
+                                href={salesIndexRoute.url(company.slug)}
+                                className="gap-1.5"
+                            >
+                                <ShoppingCart className="h-4 w-4" />
+                                Ventas / POS
+                            </Link>
+                        </Button>
+                        {!is_read_only && (
+                            <Button
+                                size="sm"
+                                onClick={() => setCreateModalOpen(true)}
+                                className="gap-1.5"
+                            >
+                                <Plus className="h-4 w-4" />
+                                Generar Credencial API
+                            </Button>
+                        )}
+                    </div>
                 </div>
 
+                {/* New Token Alert */}
                 {plain_token && (
                     <Card className="border-emerald-400 bg-emerald-500/10">
-                        <CardHeader className="pb-2">
+                        <CardHeader className="flex flex-row items-center justify-between pb-2">
                             <CardTitle className="flex items-center gap-2 text-sm text-emerald-700 dark:text-emerald-300">
                                 <KeyRound className="h-4 w-4" />
                                 Nuevo Token API Generado (copie ahora, no se
                                 volverá a mostrar)
                             </CardTitle>
+                            <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                className="h-7 gap-1 text-xs"
+                                onClick={copyToken}
+                            >
+                                <Copy className="h-3 w-3" />
+                                Copiar Token
+                            </Button>
                         </CardHeader>
                         <CardContent>
                             <code className="block rounded border bg-background p-2.5 font-mono text-xs break-all">
@@ -140,161 +222,133 @@ export default function StorefrontIntegration({
                     </Card>
                 )}
 
-                <Card>
-                    <CardHeader className="pb-2">
-                        <CardTitle className="flex items-center gap-2 text-sm">
-                            <Globe className="h-4 w-4 text-primary" />
-                            Endpoints REST Disponibles para tu Tienda Virtual
-                            Externa
-                        </CardTitle>
-                    </CardHeader>
-                    <CardContent className="space-y-1.5 font-mono text-xs text-muted-foreground">
-                        <div>
-                            <Badge variant="outline" className="mr-2">
-                                GET
-                            </Badge>
-                            {api_base_url}/products
-                        </div>
-                        <div>
-                            <Badge variant="outline" className="mr-2">
-                                GET
-                            </Badge>
-                            {api_base_url}/products/{'{sku}'}
-                        </div>
-                        <div>
-                            <Badge variant="outline" className="mr-2">
-                                GET
-                            </Badge>
-                            {api_base_url}/stock?skus=SKU1,SKU2
-                        </div>
-                        <div>
-                            <Badge variant="outline" className="mr-2">
-                                POST
-                            </Badge>
-                            {api_base_url}/orders
-                        </div>
-                        <div>
-                            <Badge variant="outline" className="mr-2">
-                                GET
-                            </Badge>
-                            {api_base_url}/orders/{'{external_reference}'}
-                        </div>
-                    </CardContent>
-                </Card>
+                {/* KPIs */}
+                <div className="grid gap-4 md:grid-cols-4">
+                    <Card>
+                        <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                            <CardTitle className="text-sm font-medium text-muted-foreground">
+                                Credenciales Activas
+                            </CardTitle>
+                            <KeyRound className="h-4 w-4 text-emerald-500" />
+                        </CardHeader>
+                        <CardContent>
+                            <div className="text-2xl font-bold">
+                                {effectiveStats.active_keys_count}
+                            </div>
+                            <p className="mt-1 text-xs text-muted-foreground">
+                                de {effectiveStats.total_keys_count} llaves
+                                creadas
+                            </p>
+                        </CardContent>
+                    </Card>
 
-                <div className="rounded-md border bg-card">
-                    <div className="overflow-x-auto">
-                        <table className="w-full text-left text-sm">
-                            <thead className="border-b bg-muted/40 text-xs font-semibold text-muted-foreground uppercase">
-                                <tr>
-                                    <th className="px-4 py-3">Nombre</th>
-                                    <th className="px-4 py-3">Prefijo Token</th>
-                                    <th className="px-4 py-3">Último Uso</th>
-                                    <th className="px-4 py-3 text-center">
-                                        Estado
-                                    </th>
-                                    <th className="px-4 py-3 text-center">
-                                        Acciones
-                                    </th>
-                                </tr>
-                            </thead>
-                            <tbody className="divide-y">
-                                {api_keys.length > 0 ? (
-                                    api_keys.map((k) => (
-                                        <tr
-                                            key={k.id}
-                                            className="hover:bg-muted/30"
-                                        >
-                                            <td className="px-4 py-3 font-semibold">
-                                                {k.name}
-                                            </td>
-                                            <td className="px-4 py-3 font-mono text-xs text-muted-foreground">
-                                                {k.key_prefix}••••••••
-                                            </td>
-                                            <td className="px-4 py-3 font-mono text-xs text-muted-foreground">
-                                                {k.last_used_at
-                                                    ? new Date(
-                                                          k.last_used_at,
-                                                      ).toLocaleString('es-PE')
-                                                    : 'Nunca'}
-                                            </td>
-                                            <td className="px-4 py-3 text-center">
-                                                <Badge
-                                                    variant={
-                                                        k.is_active
-                                                            ? 'outline'
-                                                            : 'secondary'
-                                                    }
-                                                >
-                                                    {k.is_active
-                                                        ? 'Activa'
-                                                        : 'Suspendida'}
-                                                </Badge>
-                                            </td>
-                                            <td className="px-4 py-3 text-center">
-                                                {!is_read_only && (
-                                                    <div className="flex justify-center gap-1">
-                                                        <Button
-                                                            variant="ghost"
-                                                            size="icon"
-                                                            className="h-8 w-8"
-                                                            onClick={() =>
-                                                                router.patch(
-                                                                    `/app/${company.slug}/integrations/storefront/keys/${k.id}/toggle`,
-                                                                    {},
-                                                                    {
-                                                                        preserveScroll: true,
-                                                                    },
-                                                                )
-                                                            }
-                                                        >
-                                                            {k.is_active ? (
-                                                                <XCircle className="h-4 w-4 text-amber-600" />
-                                                            ) : (
-                                                                <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                                                            )}
-                                                        </Button>
-                                                        <Button
-                                                            variant="ghost"
-                                                            size="icon"
-                                                            className="h-8 w-8 text-destructive"
-                                                            onClick={() => {
-                                                                if (
-                                                                    confirm(
-                                                                        `¿Revocar y eliminar la llave "${k.name}"?`,
-                                                                    )
-                                                                ) {
-                                                                    router.delete(
-                                                                        `/app/${company.slug}/integrations/storefront/keys/${k.id}`,
-                                                                        {
-                                                                            preserveScroll: true,
-                                                                        },
-                                                                    );
-                                                                }
-                                                            }}
-                                                        >
-                                                            <Trash2 className="h-4 w-4" />
-                                                        </Button>
-                                                    </div>
-                                                )}
-                                            </td>
-                                        </tr>
-                                    ))
-                                ) : (
-                                    <tr>
-                                        <td
-                                            colSpan={5}
-                                            className="py-8 text-center text-muted-foreground"
-                                        >
-                                            No hay credenciales API generadas
-                                            aún.
-                                        </td>
-                                    </tr>
+                    <Card>
+                        <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                            <CardTitle className="text-sm font-medium text-muted-foreground">
+                                Pedidos Online
+                            </CardTitle>
+                            <ShoppingBag className="h-4 w-4 text-primary" />
+                        </CardHeader>
+                        <CardContent>
+                            <div className="text-2xl font-bold">
+                                {effectiveStats.online_orders_count}
+                            </div>
+                            <p className="mt-1 text-xs text-muted-foreground">
+                                Órdenes ingresadas por canal storefront_api
+                            </p>
+                        </CardContent>
+                    </Card>
+
+                    <Card>
+                        <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                            <CardTitle className="text-sm font-medium text-muted-foreground">
+                                Ventas Online del Mes
+                            </CardTitle>
+                            <DollarSign className="h-4 w-4 text-amber-500" />
+                        </CardHeader>
+                        <CardContent>
+                            <div className="text-2xl font-bold">
+                                {formatIntegrationMoney(
+                                    effectiveStats.online_orders_month_total,
+                                    companyCurrency,
                                 )}
-                            </tbody>
-                        </table>
-                    </div>
+                            </div>
+                            <p className="mt-1 text-xs text-muted-foreground">
+                                Pedidos confirmados / completados del mes
+                            </p>
+                        </CardContent>
+                    </Card>
+
+                    <Card>
+                        <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                            <CardTitle className="text-sm font-medium text-muted-foreground">
+                                Estado API
+                            </CardTitle>
+                            <Activity className="h-4 w-4 text-sky-500" />
+                        </CardHeader>
+                        <CardContent>
+                            <div className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">
+                                {is_read_only ? 'Solo Lectura' : 'Operativa'}
+                            </div>
+                            <p className="mt-1 text-xs text-muted-foreground">
+                                Límite: 120 req/min · Idempotente
+                            </p>
+                        </CardContent>
+                    </Card>
                 </div>
+
+                {/* Tabs */}
+                <div className="flex flex-wrap gap-1 border-b">
+                    {(
+                        [
+                            [
+                                'keys',
+                                `Credenciales API (${api_keys.length})`,
+                                KeyRound,
+                            ],
+                            [
+                                'orders',
+                                `Pedidos Online (${online_orders.length})`,
+                                ShoppingBag,
+                            ],
+                            ['docs', 'Documentación REST v1', Globe],
+                        ] as const
+                    ).map(([key, label, Icon]) => (
+                        <button
+                            key={key}
+                            type="button"
+                            onClick={() => setActiveTab(key)}
+                            className={`flex items-center gap-2 border-b-2 px-4 py-2.5 text-sm font-medium transition-colors ${
+                                activeTab === key
+                                    ? 'border-primary text-primary'
+                                    : 'border-transparent text-muted-foreground hover:text-foreground'
+                            }`}
+                        >
+                            <Icon className="h-4 w-4" />
+                            {label}
+                        </button>
+                    ))}
+                </div>
+
+                {activeTab === 'keys' && (
+                    <ApiKeysTab
+                        companySlug={company.slug}
+                        apiKeys={api_keys}
+                        isReadOnly={is_read_only}
+                    />
+                )}
+
+                {activeTab === 'orders' && (
+                    <OnlineOrdersTab
+                        companySlug={company.slug}
+                        companyCurrency={companyCurrency}
+                        onlineOrders={online_orders}
+                    />
+                )}
+
+                {activeTab === 'docs' && (
+                    <ApiDocsTab apiBaseUrl={api_base_url} />
+                )}
             </div>
 
             <Dialog open={createModalOpen} onOpenChange={setCreateModalOpen}>
@@ -308,18 +362,23 @@ export default function StorefrontIntegration({
                     </DialogHeader>
                     <form onSubmit={submitKey} className="space-y-3">
                         <div className="space-y-1">
-                            <Label>Nombre de la Integración *</Label>
+                            <Label className="text-xs font-semibold">
+                                Nombre de la Integración *
+                            </Label>
                             <Input
                                 value={keyForm.data.name}
                                 onChange={(e) =>
                                     keyForm.setData('name', e.target.value)
                                 }
-                                placeholder="Ej. Tienda Web WooCommerce"
+                                placeholder="Ej. Tienda Web WooCommerce / Next.js"
+                                required
                             />
                             <InputError message={keyForm.errors.name} />
                         </div>
                         <div className="space-y-1">
-                            <Label>Almacén por Defecto</Label>
+                            <Label className="text-xs font-semibold">
+                                Almacén por Defecto
+                            </Label>
                             <select
                                 value={keyForm.data.default_warehouse_id}
                                 onChange={(e) =>
@@ -339,9 +398,14 @@ export default function StorefrontIntegration({
                                     </option>
                                 ))}
                             </select>
+                            <InputError
+                                message={keyForm.errors.default_warehouse_id}
+                            />
                         </div>
                         <div className="space-y-1">
-                            <Label>Lista de Precios por Defecto</Label>
+                            <Label className="text-xs font-semibold">
+                                Lista de Precios por Defecto
+                            </Label>
                             <select
                                 value={keyForm.data.default_price_list_id}
                                 onChange={(e) =>
@@ -359,6 +423,25 @@ export default function StorefrontIntegration({
                                     </option>
                                 ))}
                             </select>
+                            <InputError
+                                message={keyForm.errors.default_price_list_id}
+                            />
+                        </div>
+                        <div className="space-y-1">
+                            <Label className="text-xs font-semibold">
+                                Expiración (Opcional)
+                            </Label>
+                            <Input
+                                type="date"
+                                value={keyForm.data.expires_at}
+                                onChange={(e) =>
+                                    keyForm.setData(
+                                        'expires_at',
+                                        e.target.value,
+                                    )
+                                }
+                            />
+                            <InputError message={keyForm.errors.expires_at} />
                         </div>
                         <DialogFooter>
                             <Button

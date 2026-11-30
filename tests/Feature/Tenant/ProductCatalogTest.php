@@ -19,6 +19,9 @@ use App\Modules\Companies\Models\Company;
 use App\Modules\Identity\Enums\MembershipStatus;
 use App\Modules\Identity\Enums\UserStatus;
 use App\Modules\Identity\Models\Membership;
+use App\Modules\Inventory\Enums\StockMovementType;
+use App\Modules\Inventory\Models\Warehouse;
+use App\Modules\Inventory\Services\InventoryStockService;
 use App\Modules\Licensing\Enums\LicenseAdministrativeStatus;
 use App\Modules\Licensing\Models\License;
 use App\Modules\Licensing\Models\Module;
@@ -1749,6 +1752,210 @@ describe('Commercial Product Catalog & Tenancy Adjustments (Phase 7)', function 
                 ->and(ProductImage::where('product_id', $product->id)->count())->toBe(0)
                 ->and(ProductPresentation::where('product_id', $product->id)->count())->toBe(0);
             $manager->disconnect();
+        });
+
+        test('rejects SVG upload in product images endpoint', function () use (&$cleanupCompanies) {
+            Storage::fake('public');
+
+            $setup = createCatalogTestCompany('svg-block', $cleanupCompanies, true, ['view', 'prod_manage']);
+            $user = createCatalogActiveUser();
+            assignCatalogMembership($setup['company'], $user, $setup['role']);
+
+            $manager = app(TenantConnectionManager::class);
+            $manager->connect($setup['company']);
+            $unit = UnitOfMeasure::create(['code' => 'NIU', 'name' => 'Unidad', 'is_active' => true]);
+            $product = Product::create([
+                'sku' => 'SVG-TEST-01',
+                'name' => 'Producto Seguro',
+                'unit_of_measure_id' => $unit->id,
+                'is_active' => true,
+            ]);
+            $manager->disconnect();
+
+            $svgFile = UploadedFile::fake()->create('xss.svg', 10, 'image/svg+xml');
+
+            $this->actingAs($user)
+                ->withSession(['company_2fa_verified_at' => now()->timestamp])
+                ->postJson("/app/{$setup['company']->slug}/catalog/products/{$product->id}/images", [
+                    'image' => $svgFile,
+                ])
+                ->assertUnprocessable()
+                ->assertJsonValidationErrors(['image']);
+        });
+
+        test('rejects duplicate price tier combinations in product store and update', function () use (&$cleanupCompanies) {
+            $setup = createCatalogTestCompany('dup-tier', $cleanupCompanies, true, ['view', 'prod_manage', 'price_manage']);
+            $user = createCatalogActiveUser();
+            assignCatalogMembership($setup['company'], $user, $setup['role']);
+
+            $manager = app(TenantConnectionManager::class);
+            $manager->connect($setup['company']);
+            $unit = UnitOfMeasure::create(['code' => 'NIU', 'name' => 'Unidad', 'is_active' => true]);
+            $list = PriceList::create([
+                'name' => 'Público',
+                'code' => 'PUBLICO',
+                'currency_code' => 'PEN',
+                'is_default' => true,
+                'is_active' => true,
+            ]);
+            $existing = Product::create([
+                'sku' => 'EXIST-01',
+                'name' => 'Existente',
+                'unit_of_measure_id' => $unit->id,
+                'is_active' => true,
+            ]);
+            $manager->disconnect();
+
+            // Duplicate tiers on store
+            $this->actingAs($user)
+                ->withSession(['company_2fa_verified_at' => now()->timestamp])
+                ->postJson("/app/{$setup['company']->slug}/catalog/products", [
+                    'sku' => 'DUP-01',
+                    'name' => 'Duplicado',
+                    'unit_of_measure_id' => $unit->id,
+                    'prices' => [
+                        ['price_list_id' => $list->id, 'min_quantity' => 1, 'unit_price' => 50],
+                        ['price_list_id' => $list->id, 'min_quantity' => 1.0, 'unit_price' => 45],
+                    ],
+                ])
+                ->assertUnprocessable()
+                ->assertJsonValidationErrors(['prices']);
+
+            // Duplicate tiers on update
+            $this->actingAs($user)
+                ->withSession(['company_2fa_verified_at' => now()->timestamp])
+                ->putJson("/app/{$setup['company']->slug}/catalog/products/{$existing->id}", [
+                    'sku' => 'EXIST-01',
+                    'name' => 'Existente',
+                    'unit_of_measure_id' => $unit->id,
+                    'prices' => [
+                        ['price_list_id' => $list->id, 'min_quantity' => 5, 'unit_price' => 40],
+                        ['price_list_id' => $list->id, 'min_quantity' => 5, 'unit_price' => 38],
+                    ],
+                ])
+                ->assertUnprocessable()
+                ->assertJsonValidationErrors(['prices']);
+        });
+
+        test('blocks product deletion when product has stock movements without deleting images', function () use (&$cleanupCompanies) {
+            Storage::fake('public');
+
+            $setup = createCatalogTestCompany('del-guard', $cleanupCompanies, true, ['view', 'prod_manage']);
+            $user = createCatalogActiveUser();
+            assignCatalogMembership($setup['company'], $user, $setup['role']);
+
+            $manager = app(TenantConnectionManager::class);
+            $manager->connect($setup['company']);
+            $unit = UnitOfMeasure::create(['code' => 'NIU', 'name' => 'Unidad', 'is_active' => true]);
+            $warehouse = Warehouse::create(['name' => 'Principal', 'code' => 'ALM-1', 'is_default' => true, 'is_active' => true]);
+            $product = Product::create([
+                'sku' => 'KARDEX-01',
+                'name' => 'Producto con Kardex',
+                'unit_of_measure_id' => $unit->id,
+                'is_active' => true,
+            ]);
+            app(InventoryStockService::class)->recordMovement($product, $warehouse, StockMovementType::Initial, 5.0, $user, 10.0);
+            $manager->disconnect();
+
+            $tinyPng = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', true) ?: '';
+            $imgResp = $this->actingAs($user)
+                ->withSession(['company_2fa_verified_at' => now()->timestamp])
+                ->postJson("/app/{$setup['company']->slug}/catalog/products/{$product->id}/images", [
+                    'image' => UploadedFile::fake()->createWithContent('guard.png', $tinyPng),
+                ])->assertCreated();
+
+            $imgPath = $imgResp->json('image.file_path');
+
+            $this->actingAs($user)
+                ->withSession(['company_2fa_verified_at' => now()->timestamp])
+                ->deleteJson("/app/{$setup['company']->slug}/catalog/products/{$product->id}")
+                ->assertUnprocessable();
+
+            Storage::disk('public')->assertExists($imgPath);
+            $manager->connect($setup['company']);
+            expect(Product::find($product->id))->not->toBeNull();
+            $manager->disconnect();
+        });
+
+        test('bootstraps standard units and default price list idempotently', function () use (&$cleanupCompanies) {
+            $setup = createCatalogTestCompany('bootstrap', $cleanupCompanies, true, ['view', 'unit_manage', 'price_manage']);
+            $user = createCatalogActiveUser();
+            assignCatalogMembership($setup['company'], $user, $setup['role']);
+
+            // First call creates 6 units and 1 price list
+            $firstResp = $this->actingAs($user)
+                ->withSession(['company_2fa_verified_at' => now()->timestamp])
+                ->postJson("/app/{$setup['company']->slug}/catalog/bootstrap-defaults")
+                ->assertOk();
+
+            expect($firstResp->json('created_units'))->toBe(6)
+                ->and($firstResp->json('created_price_lists'))->toBe(1);
+
+            // Second call is idempotent (creates 0)
+            $secondResp = $this->actingAs($user)
+                ->withSession(['company_2fa_verified_at' => now()->timestamp])
+                ->postJson("/app/{$setup['company']->slug}/catalog/bootstrap-defaults")
+                ->assertOk();
+
+            expect($secondResp->json('created_units'))->toBe(0)
+                ->and($secondResp->json('created_price_lists'))->toBe(0);
+        });
+
+        test('catalog index returns total_stock, default_price, company currency and filters by item_type', function () use (&$cleanupCompanies) {
+            $setup = createCatalogTestCompany('idx-metrics', $cleanupCompanies, true, ['view', 'prod_manage']);
+            $user = createCatalogActiveUser();
+            assignCatalogMembership($setup['company'], $user, $setup['role']);
+
+            $manager = app(TenantConnectionManager::class);
+            $manager->connect($setup['company']);
+            $unit = UnitOfMeasure::create(['code' => 'NIU', 'name' => 'Unidad', 'is_active' => true]);
+            $servUnit = UnitOfMeasure::create(['code' => 'ZZ', 'name' => 'Servicio', 'is_active' => true]);
+            $warehouse = Warehouse::create(['name' => 'Principal', 'code' => 'ALM-1', 'is_default' => true, 'is_active' => true]);
+            $list = PriceList::create([
+                'name' => 'Público',
+                'code' => 'PUBLICO',
+                'currency_code' => 'PEN',
+                'is_default' => true,
+                'is_active' => true,
+            ]);
+
+            $goods = Product::create([
+                'sku' => 'GOODS-01',
+                'name' => 'Monitor 24',
+                'item_type' => ItemType::Standard,
+                'unit_of_measure_id' => $unit->id,
+                'is_active' => true,
+            ]);
+            $goods->prices()->create(['price_list_id' => $list->id, 'min_quantity' => 1.0, 'unit_price' => 450.00]);
+            app(InventoryStockService::class)->recordMovement($goods, $warehouse, StockMovementType::Initial, 8.0, $user, 300.00);
+
+            $service = Product::create([
+                'sku' => 'SERV-01',
+                'name' => 'Instalación',
+                'item_type' => ItemType::Service,
+                'unit_of_measure_id' => $servUnit->id,
+                'is_active' => true,
+            ]);
+            $service->prices()->create(['price_list_id' => $list->id, 'min_quantity' => 1.0, 'unit_price' => 80.00]);
+            $manager->disconnect();
+
+            $allResp = $this->actingAs($user)
+                ->withSession(['company_2fa_verified_at' => now()->timestamp])
+                ->getJson("/app/{$setup['company']->slug}/catalog")
+                ->assertOk();
+
+            expect($allResp->json('company.currency.code'))->toBe('PEN');
+            $goodsPayload = collect($allResp->json('products'))->firstWhere('sku', 'GOODS-01');
+            expect((float) $goodsPayload['total_stock'])->toBe(8.0)
+                ->and((float) $goodsPayload['default_price'])->toBe(450.0);
+
+            $serviceFilterResp = $this->actingAs($user)
+                ->withSession(['company_2fa_verified_at' => now()->timestamp])
+                ->getJson("/app/{$setup['company']->slug}/catalog?item_type=service")
+                ->assertOk();
+
+            expect(count($serviceFilterResp->json('products')))->toBe(1)
+                ->and($serviceFilterResp->json('products.0.sku'))->toBe('SERV-01');
         });
     });
 });

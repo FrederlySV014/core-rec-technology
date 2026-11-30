@@ -5,16 +5,16 @@
 La **Fase 23** (Sprint 6) separa la operación comercial interna de la emisión tributaria electrónica mediante dos componentes coordinados en la base de datos de cada empresa (`rec_tenant_{company_id}`):
 
 1. **Notas de Venta (`sales_notes` / `sales_note_items`):**
-   - Correlativo `NV-XXXXXX`, estados `issued`, `formalized` y `cancelled`.
-   - Al emitirse (`issued`), descuenta stock atómicamente (`StockMovementType::Sale`, `reference_type = sales_note`).
-   - Al anularse (`cancelled` desde `issued`), revierte stock con `StockMovementType::ReturnIn`.
-   - Al formalizarse (`formalized`), emite Factura (`01`) o Boleta (`03`) electrónica **sin duplicar la rebaja de inventario** y bloquea la anulación directa de la nota.
+    - Correlativo `NV-XXXXXX`, estados `issued`, `formalized` y `cancelled`.
+    - Al emitirse (`issued`), descuenta stock atómicamente (`StockMovementType::Sale`, `reference_type = sales_note`).
+    - Al anularse (`cancelled` desde `issued`), revierte stock con `StockMovementType::ReturnIn`.
+    - Al formalizarse (`formalized`), emite Factura (`01`) o Boleta (`03`) electrónica **sin duplicar la rebaja de inventario** y bloquea la anulación directa de la nota.
 2. **Motor de Emisión Electrónica Extensible (`app/Modules/SunatBilling`):**
-   - Interfaz desacoplada [`ElectronicBillingProviderInterface`](file:///c:/Users/Lenovo/Documents/projects/Rec%20Technology/core-rec-technology/app/Modules/SunatBilling/Contracts/ElectronicBillingProviderInterface.php) resuelta dinámicamente por empresa mediante [`ElectronicBillingProviderResolver`](file:///c:/Users/Lenovo/Documents/projects/Rec%20Technology/core-rec-technology/app/Modules/SunatBilling/Services/ElectronicBillingProviderResolver.php):
-     - **`sunat_direct` (prioridad inicial):** generación XML UBL 2.1 ([`Ubl21XmlBuilder`](file:///c:/Users/Lenovo/Documents/projects/Rec%20Technology/core-rec-technology/app/Modules/SunatBilling/Services/Ubl21XmlBuilder.php)), hash SHA-256, envío SOAP a SUNAT Beta/Producción y conservación de XML + CDR en `companies/{company_id}/billing/{Y}/{m}/`.
-     - **`pse_ose_rest`:** adaptador HTTP REST autenticado con token cifrado hacia el endpoint del proveedor externo configurado por la empresa.
-   - Credenciales sensibles (`sol_password`, `certificate_pem`, `certificate_password`, `pse_api_token`) cifradas en reposo mediante cast `encrypted`.
-   - Control atómico de series y correlativos (`billing_series`) con bloqueo de fila (`lockForUpdate()`).
+    - Interfaz desacoplada [`ElectronicBillingProviderInterface`](file:///c:/Users/Lenovo/Documents/projects/Rec%20Technology/core-rec-technology/app/Modules/SunatBilling/Contracts/ElectronicBillingProviderInterface.php) resuelta dinámicamente por empresa mediante [`ElectronicBillingProviderResolver`](file:///c:/Users/Lenovo/Documents/projects/Rec%20Technology/core-rec-technology/app/Modules/SunatBilling/Services/ElectronicBillingProviderResolver.php):
+        - **`sunat_direct` (prioridad inicial):** generación XML UBL 2.1 ([`Ubl21XmlBuilder`](file:///c:/Users/Lenovo/Documents/projects/Rec%20Technology/core-rec-technology/app/Modules/SunatBilling/Services/Ubl21XmlBuilder.php)), hash SHA-256, envío SOAP a SUNAT Beta/Producción y conservación de XML + CDR en `companies/{company_id}/billing/{Y}/{m}/`.
+        - **`pse_ose_rest`:** adaptador HTTP REST autenticado con token cifrado hacia el endpoint del proveedor externo configurado por la empresa.
+    - Credenciales sensibles (`sol_password`, `certificate_pem`, `certificate_password`, `pse_api_token`) cifradas en reposo mediante cast `encrypted`.
+    - Control atómico de series y correlativos (`billing_series`) con bloqueo de fila (`lockForUpdate()`).
 
 ---
 

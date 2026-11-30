@@ -4,8 +4,11 @@ namespace App\Modules\Licensing\Services;
 
 use App\Models\User;
 use App\Modules\Audit\Models\CentralAuditLog;
+use App\Modules\Companies\Enums\CompanyStatus;
 use App\Modules\Companies\Models\Company;
+use App\Modules\Identity\Enums\MembershipStatus;
 use App\Modules\Licensing\Enums\BillingCycle;
+use App\Modules\Licensing\Enums\InvoiceType;
 use App\Modules\Licensing\Enums\LicenseAdministrativeStatus;
 use App\Modules\Licensing\Exceptions\LicenseOverlapException;
 use App\Modules\Licensing\Models\License;
@@ -51,7 +54,10 @@ class PlatformLicenseService
     public function issueLicense(Company $company, array $data, ?User $actor = null): License
     {
         return DB::connection('central')->transaction(function () use ($company, $data, $actor): License {
-            Company::where('id', $company->id)->lockForUpdate()->first();
+            /** @var Company $lockedCompany */
+            $lockedCompany = Company::where('id', $company->id)->lockForUpdate()->firstOrFail();
+
+            $this->assertCompanyNotCancelled($lockedCompany, 'company_id');
 
             /** @var SubscriptionPlan|null $plan */
             $plan = ! empty($data['subscription_plan_id'])
@@ -60,9 +66,11 @@ class PlatformLicenseService
 
             $startsAt = Carbon::parse($data['starts_at']);
             $expiresAt = ! empty($data['expires_at']) ? Carbon::parse($data['expires_at']) : null;
-            $gracePeriodDays = isset($data['grace_period_days'])
-                ? (int) $data['grace_period_days']
-                : ($plan ? $plan->default_grace_days : 0);
+            $gracePeriodDays = $expiresAt === null
+                ? 0
+                : (isset($data['grace_period_days'])
+                    ? max(0, (int) $data['grace_period_days'])
+                    : ($plan ? $plan->default_grace_days : 0));
 
             $adminStatus = ! empty($data['administrative_status'])
                 ? LicenseAdministrativeStatus::from($data['administrative_status'])
@@ -71,7 +79,7 @@ class PlatformLicenseService
             if (in_array($adminStatus, [LicenseAdministrativeStatus::Active, LicenseAdministrativeStatus::Suspended], true)) {
                 try {
                     $this->licenseResolver->validateNoOverlap(
-                        company: $company,
+                        company: $lockedCompany,
                         startsAt: $startsAt,
                         expiresAt: $expiresAt,
                         gracePeriodDays: $gracePeriodDays
@@ -91,7 +99,7 @@ class PlatformLicenseService
 
             $licenseKey = ! empty($data['license_key'])
                 ? strtoupper(trim($data['license_key']))
-                : $this->generateUniqueLicenseKey($company);
+                : $this->generateUniqueLicenseKey($lockedCompany);
 
             $billingCycle = ! empty($data['billing_cycle'])
                 ? BillingCycle::from($data['billing_cycle'])
@@ -109,8 +117,17 @@ class PlatformLicenseService
                 ? max(0.0, round((float) $data['discount_amount'], 2))
                 : 0.0;
 
+            $this->assertValidPricing($price, $discountAmount);
+
+            $maxUsers = max(1, (int) ($data['max_users'] ?? ($plan ? $plan->default_max_users : 5)));
+            $maxBranches = max(1, (int) ($data['max_branches'] ?? ($plan ? $plan->default_max_branches : 1)));
+
+            if ($adminStatus === LicenseAdministrativeStatus::Active) {
+                $this->assertQuotasNotBelowUsage($lockedCompany, $maxUsers, $maxBranches);
+            }
+
             $license = License::create([
-                'company_id' => $company->id,
+                'company_id' => $lockedCompany->id,
                 'subscription_plan_id' => $plan?->id,
                 'license_key' => $licenseKey,
                 'plan_name' => trim($data['plan_name']),
@@ -122,8 +139,8 @@ class PlatformLicenseService
                 'starts_at' => $startsAt,
                 'expires_at' => $expiresAt,
                 'grace_period_days' => $gracePeriodDays,
-                'max_users' => max(1, (int) ($data['max_users'] ?? ($plan ? $plan->default_max_users : 5))),
-                'max_branches' => max(1, (int) ($data['max_branches'] ?? ($plan ? $plan->default_max_branches : 1))),
+                'max_users' => $maxUsers,
+                'max_branches' => $maxBranches,
                 'notes' => ! empty($data['notes']) ? trim($data['notes']) : null,
             ]);
 
@@ -131,16 +148,20 @@ class PlatformLicenseService
             $license->load('modules');
 
             if (! empty($data['generate_invoice']) && $license->netPrice() > 0) {
+                [$periodStart, $periodEnd] = $this->resolveInitialBillingPeriod($license);
+
                 $this->billingService->issueInvoice(
-                    company: $company,
+                    company: $lockedCompany,
                     data: [
                         'license_id' => $license->id,
+                        'invoice_type' => InvoiceType::Subscription->value,
+                        'billing_period_start' => $periodStart,
+                        'billing_period_end' => $periodEnd,
                         'concept' => "Emisión de Licencia {$license->plan_name} ({$license->license_key})",
                         'currency_code' => $license->currency_code,
                         'total_amount' => $license->netPrice(),
                         'issued_at' => $license->starts_at->toDateString(),
                         'due_at' => Carbon::instance($license->starts_at)->addDays(7)->toDateString(),
-                        'mark_as_paid' => (bool) ($data['mark_invoice_paid'] ?? false),
                     ],
                     actor: $actor
                 );
@@ -206,10 +227,13 @@ class PlatformLicenseService
     public function renewLicense(Company $company, array $data, ?User $actor = null): License
     {
         return DB::connection('central')->transaction(function () use ($company, $data, $actor): License {
-            Company::where('id', $company->id)->lockForUpdate()->first();
+            /** @var Company $lockedCompany */
+            $lockedCompany = Company::where('id', $company->id)->lockForUpdate()->firstOrFail();
+
+            $this->assertCompanyNotCancelled($lockedCompany, 'company_id');
 
             /** @var License|null $latestLicense */
-            $latestLicense = $company->licenses()
+            $latestLicense = $lockedCompany->licenses()
                 ->with('modules')
                 ->whereIn('administrative_status', [
                     LicenseAdministrativeStatus::Active->value,
@@ -231,12 +255,14 @@ class PlatformLicenseService
                 ? (! empty($data['expires_at']) ? Carbon::parse($data['expires_at']) : null)
                 : Carbon::instance($startsAt)->addYear();
 
-            $gracePeriodDays = isset($data['grace_period_days'])
-                ? (int) $data['grace_period_days']
-                : ($plan ? $plan->default_grace_days : ($latestLicense ? (int) $latestLicense->grace_period_days : 5));
+            $gracePeriodDays = $expiresAt === null
+                ? 0
+                : (isset($data['grace_period_days'])
+                    ? max(0, (int) $data['grace_period_days'])
+                    : ($plan ? $plan->default_grace_days : ($latestLicense ? (int) $latestLicense->grace_period_days : 5)));
 
             // If renewal starts during the grace period of any active license, truncate that grace period cleanly
-            $activeLicenses = $company->licenses()
+            $activeLicenses = $lockedCompany->licenses()
                 ->where('administrative_status', LicenseAdministrativeStatus::Active->value)
                 ->get();
 
@@ -246,7 +272,7 @@ class PlatformLicenseService
 
             try {
                 $this->licenseResolver->validateNoOverlap(
-                    company: $company,
+                    company: $lockedCompany,
                     startsAt: $startsAt,
                     expiresAt: $expiresAt,
                     gracePeriodDays: $gracePeriodDays
@@ -283,6 +309,8 @@ class PlatformLicenseService
                 ? max(0.0, round((float) $data['discount_amount'], 2))
                 : 0.0;
 
+            $this->assertValidPricing($price, $discountAmount);
+
             $maxUsers = isset($data['max_users'])
                 ? max(1, (int) $data['max_users'])
                 : ($plan ? $plan->default_max_users : ($latestLicense ? $latestLicense->max_users : 5));
@@ -291,9 +319,11 @@ class PlatformLicenseService
                 ? max(1, (int) $data['max_branches'])
                 : ($plan ? $plan->default_max_branches : ($latestLicense ? $latestLicense->max_branches : 1));
 
+            $this->assertQuotasNotBelowUsage($lockedCompany, $maxUsers, $maxBranches);
+
             $licenseKey = ! empty($data['license_key'])
                 ? strtoupper(trim($data['license_key']))
-                : $this->generateUniqueLicenseKey($company);
+                : $this->generateUniqueLicenseKey($lockedCompany);
 
             $newLicense = License::create([
                 'company_id' => $company->id,
@@ -317,16 +347,20 @@ class PlatformLicenseService
             $newLicense->load('modules');
 
             if (! empty($data['generate_invoice']) && $newLicense->netPrice() > 0) {
+                [$periodStart, $periodEnd] = $this->resolveInitialBillingPeriod($newLicense);
+
                 $this->billingService->issueInvoice(
-                    company: $company,
+                    company: $lockedCompany,
                     data: [
                         'license_id' => $newLicense->id,
+                        'invoice_type' => InvoiceType::Subscription->value,
+                        'billing_period_start' => $periodStart,
+                        'billing_period_end' => $periodEnd,
                         'concept' => "Renovación de Licencia {$newLicense->plan_name} ({$newLicense->license_key})",
                         'currency_code' => $newLicense->currency_code,
                         'total_amount' => $newLicense->netPrice(),
                         'issued_at' => $newLicense->starts_at->toDateString(),
                         'due_at' => Carbon::instance($newLicense->starts_at)->addDays(7)->toDateString(),
-                        'mark_as_paid' => (bool) ($data['mark_invoice_paid'] ?? false),
                     ],
                     actor: $actor
                 );
@@ -392,14 +426,19 @@ class PlatformLicenseService
     {
         return DB::connection('central')->transaction(function () use ($license, $data, $actor): License {
             /** @var Company $company */
-            $company = $license->company;
-            Company::where('id', $company->id)->lockForUpdate()->first();
+            $company = Company::where('id', $license->company_id)->lockForUpdate()->firstOrFail();
+
+            if ($license->administrative_status === LicenseAdministrativeStatus::Cancelled) {
+                throw ValidationException::withMessages([
+                    'plan_name' => 'No se puede modificar una licencia cancelada. Emite o renueva un nuevo contrato.',
+                ]);
+            }
 
             $license->loadMissing('modules');
 
             $startsAt = Carbon::parse($data['starts_at']);
             $expiresAt = ! empty($data['expires_at']) ? Carbon::parse($data['expires_at']) : null;
-            $gracePeriodDays = max(0, (int) $data['grace_period_days']);
+            $gracePeriodDays = $expiresAt === null ? 0 : max(0, (int) $data['grace_period_days']);
 
             if (in_array($license->administrative_status, [LicenseAdministrativeStatus::Active, LicenseAdministrativeStatus::Suspended], true)) {
                 try {
@@ -452,6 +491,15 @@ class PlatformLicenseService
                 ? max(0.0, round((float) $data['discount_amount'], 2))
                 : (float) $license->discount_amount;
 
+            $this->assertValidPricing($price, $discountAmount);
+
+            $maxUsers = max(1, (int) $data['max_users']);
+            $maxBranches = max(1, (int) $data['max_branches']);
+
+            if (in_array($license->administrative_status, [LicenseAdministrativeStatus::Active, LicenseAdministrativeStatus::Suspended], true)) {
+                $this->assertQuotasNotBelowUsage($company, $maxUsers, $maxBranches);
+            }
+
             $license->update([
                 'subscription_plan_id' => array_key_exists('subscription_plan_id', $data)
                     ? (! empty($data['subscription_plan_id']) ? (int) $data['subscription_plan_id'] : null)
@@ -464,8 +512,8 @@ class PlatformLicenseService
                 'starts_at' => $startsAt,
                 'expires_at' => $expiresAt,
                 'grace_period_days' => $gracePeriodDays,
-                'max_users' => max(1, (int) $data['max_users']),
-                'max_branches' => max(1, (int) $data['max_branches']),
+                'max_users' => $maxUsers,
+                'max_branches' => $maxBranches,
                 'notes' => ! empty($data['notes']) ? trim($data['notes']) : null,
             ]);
 
@@ -507,14 +555,37 @@ class PlatformLicenseService
      *
      * @throws ValidationException
      */
-    public function changeStatus(License $license, LicenseAdministrativeStatus $status, ?User $actor = null): License
-    {
-        return DB::connection('central')->transaction(function () use ($license, $status, $actor): License {
+    public function changeStatus(
+        License $license,
+        LicenseAdministrativeStatus $status,
+        ?User $actor = null,
+        ?string $reason = null
+    ): License {
+        return DB::connection('central')->transaction(function () use ($license, $status, $actor, $reason): License {
             /** @var Company $company */
-            $company = $license->company;
-            Company::where('id', $company->id)->lockForUpdate()->first();
+            $company = Company::where('id', $license->company_id)->lockForUpdate()->firstOrFail();
 
-            $previousStatus = $license->administrative_status->value;
+            $previousStatus = $license->administrative_status;
+
+            if ($previousStatus === LicenseAdministrativeStatus::Cancelled && $status !== LicenseAdministrativeStatus::Cancelled) {
+                throw ValidationException::withMessages([
+                    'administrative_status' => 'Una licencia cancelada es definitiva y no puede reactivarse. Emite o renueva un nuevo contrato.',
+                ]);
+            }
+
+            if (
+                $status === LicenseAdministrativeStatus::Draft
+                && in_array($previousStatus, [LicenseAdministrativeStatus::Active, LicenseAdministrativeStatus::Suspended], true)
+            ) {
+                throw ValidationException::withMessages([
+                    'administrative_status' => 'Una licencia activa o suspendida no puede revertirse a estado Borrador.',
+                ]);
+            }
+
+            if ($status === LicenseAdministrativeStatus::Active) {
+                $this->assertCompanyNotCancelled($company, 'administrative_status');
+                $this->assertQuotasNotBelowUsage($company, $license->max_users, $license->max_branches);
+            }
 
             if (in_array($status, [LicenseAdministrativeStatus::Active, LicenseAdministrativeStatus::Suspended], true)) {
                 try {
@@ -536,6 +607,13 @@ class PlatformLicenseService
                 'administrative_status' => $status,
             ]);
 
+            $newValues = [
+                'administrative_status' => $status->value,
+            ];
+            if ($reason !== null && $reason !== '') {
+                $newValues['reason'] = $reason;
+            }
+
             CentralAuditLog::create([
                 'user_id' => $actor?->id,
                 'company_id' => $company->id,
@@ -543,11 +621,9 @@ class PlatformLicenseService
                 'auditable_type' => $license->getMorphClass(),
                 'auditable_id' => (string) $license->id,
                 'old_values' => [
-                    'administrative_status' => $previousStatus,
+                    'administrative_status' => $previousStatus->value,
                 ],
-                'new_values' => [
-                    'administrative_status' => $status->value,
-                ],
+                'new_values' => $newValues,
                 'created_at' => now(),
             ]);
 
@@ -561,9 +637,9 @@ class PlatformLicenseService
      *
      * @throws ValidationException
      */
-    public function updateModuleStatus(Module $module, string $status, ?User $actor = null): Module
+    public function updateModuleStatus(Module $module, string $status, ?User $actor = null, ?string $reason = null): Module
     {
-        return DB::connection('central')->transaction(function () use ($module, $status, $actor): Module {
+        return DB::connection('central')->transaction(function () use ($module, $status, $actor, $reason): Module {
             if ($module->is_core && $status !== 'active') {
                 throw ValidationException::withMessages([
                     'status' => "El módulo núcleo '{$module->name}' es obligatorio para el funcionamiento del sistema y no puede desactivarse.",
@@ -594,6 +670,14 @@ class PlatformLicenseService
                 'status' => $status,
             ]);
 
+            $newValues = [
+                'slug' => $module->slug,
+                'status' => $module->status,
+            ];
+            if ($reason !== null && $reason !== '') {
+                $newValues['reason'] = $reason;
+            }
+
             CentralAuditLog::create([
                 'user_id' => $actor?->id,
                 'company_id' => null,
@@ -604,15 +688,115 @@ class PlatformLicenseService
                     'slug' => $module->slug,
                     'status' => $previousStatus,
                 ],
+                'new_values' => $newValues,
+                'created_at' => now(),
+            ]);
+
+            return $module;
+        });
+    }
+
+    /**
+     * Update editable commercial catalog metadata (name and description) for a module.
+     * Technical slug and is_core flag remain immutable.
+     *
+     * @param  array{
+     *     name: string,
+     *     description?: string|null
+     * }  $data
+     */
+    public function updateModule(Module $module, array $data, ?User $actor = null): Module
+    {
+        return DB::connection('central')->transaction(function () use ($module, $data, $actor): Module {
+            $oldValues = [
+                'name' => $module->name,
+                'description' => $module->description,
+            ];
+
+            $module->update([
+                'name' => trim($data['name']),
+                'description' => ! empty($data['description']) ? trim((string) $data['description']) : null,
+            ]);
+
+            CentralAuditLog::create([
+                'user_id' => $actor?->id,
+                'company_id' => null,
+                'action' => 'platform.module.updated',
+                'auditable_type' => $module->getMorphClass(),
+                'auditable_id' => (string) $module->id,
+                'old_values' => $oldValues,
                 'new_values' => [
                     'slug' => $module->slug,
-                    'status' => $module->status,
+                    'name' => $module->name,
+                    'description' => $module->description,
                 ],
                 'created_at' => now(),
             ]);
 
             return $module;
         });
+    }
+
+    /**
+     * Ensure the company is not cancelled before issuing, renewing, or activating a license.
+     *
+     * @throws ValidationException
+     */
+    protected function assertCompanyNotCancelled(Company $company, string $field = 'company_id'): void
+    {
+        if ($company->administrative_status === CompanyStatus::Cancelled) {
+            throw ValidationException::withMessages([
+                $field => "La empresa [{$company->legal_name}] se encuentra cancelada administrativamente y no admite licencias activas.",
+            ]);
+        }
+    }
+
+    /**
+     * Ensure configured seat and branch quotas are not below current occupied usage.
+     *
+     * @throws ValidationException
+     */
+    protected function assertQuotasNotBelowUsage(Company $company, int $maxUsers, int $maxBranches): void
+    {
+        $activeMembers = $company->memberships()
+            ->where('status', MembershipStatus::Active->value)
+            ->count();
+
+        $pendingInvitations = $company->invitations()
+            ->where('status', 'pending')
+            ->where('expires_at', '>', now())
+            ->count();
+
+        $occupiedSeats = $activeMembers + $pendingInvitations;
+        if ($maxUsers < $occupiedSeats) {
+            throw ValidationException::withMessages([
+                'max_users' => "El cupo de usuarios ({$maxUsers}) no puede ser inferior a los asientos actualmente ocupados o invitados ({$occupiedSeats}).",
+            ]);
+        }
+
+        $activeLocations = $company->locations()
+            ->where('is_active', true)
+            ->count();
+
+        if ($maxBranches < $activeLocations) {
+            throw ValidationException::withMessages([
+                'max_branches' => "El cupo de sedes ({$maxBranches}) no puede ser inferior a las sedes activas registradas ({$activeLocations}).",
+            ]);
+        }
+    }
+
+    /**
+     * Validate commercial pricing invariants.
+     *
+     * @throws ValidationException
+     */
+    protected function assertValidPricing(float $price, float $discountAmount): void
+    {
+        if ($discountAmount > $price) {
+            throw ValidationException::withMessages([
+                'discount_amount' => 'El descuento no puede superar el precio base de la licencia.',
+            ]);
+        }
     }
 
     /**
@@ -629,5 +813,31 @@ class PlatformLicenseService
         } while (License::where('license_key', $key)->exists());
 
         return $key;
+    }
+
+    /**
+     * Resolve the initial [billing_period_start, billing_period_end] bounds for a newly issued or renewed license.
+     *
+     * @return array{0: string, 1: string}
+     */
+    protected function resolveInitialBillingPeriod(License $license): array
+    {
+        $start = Carbon::instance($license->starts_at)->startOfDay();
+        $boundary = match ($license->billing_cycle) {
+            BillingCycle::Annual => $start->copy()->addYearNoOverflow(),
+            BillingCycle::Monthly => $start->copy()->addMonthNoOverflow(),
+            default => $license->expires_at !== null
+                ? Carbon::instance($license->expires_at)->startOfDay()
+                : $start->copy(),
+        };
+
+        if ($license->expires_at !== null) {
+            $expiry = Carbon::instance($license->expires_at)->startOfDay();
+            if ($boundary->greaterThan($expiry)) {
+                $boundary = $expiry;
+            }
+        }
+
+        return [$start->toDateString(), $boundary->toDateString()];
     }
 }

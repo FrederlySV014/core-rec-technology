@@ -8,19 +8,24 @@ use App\Modules\Access\DTOs\CompanyContext;
 use App\Modules\Catalog\Models\PriceList;
 use App\Modules\Catalog\Models\Product;
 use App\Modules\Companies\Models\Company;
+use App\Modules\Companies\Support\CountryFiscalRegistry;
 use App\Modules\Inventory\Models\ProductStock;
 use App\Modules\Inventory\Models\Warehouse;
 use App\Modules\Sales\Enums\DiscountType;
 use App\Modules\Sales\Enums\PaymentMethod;
+use App\Modules\Sales\Enums\SalesNoteStatus;
 use App\Modules\Sales\Enums\SalesOrderStatus;
+use App\Modules\Sales\Enums\SalesQuoteStatus;
 use App\Modules\Sales\Http\Requests\StoreSalesOrderRequest;
 use App\Modules\Sales\Http\Requests\StoreSalesQuoteRequest;
 use App\Modules\Sales\Models\Customer;
+use App\Modules\Sales\Models\SalesNote;
 use App\Modules\Sales\Models\SalesOrder;
 use App\Modules\Sales\Models\SalesOrderItem;
 use App\Modules\Sales\Models\SalesQuote;
 use App\Modules\Sales\Services\SalesOrderService;
 use App\Modules\Sales\Services\SalesQuoteService;
+use App\Modules\SunatBilling\Enums\ElectronicDocumentStatus;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
@@ -36,20 +41,28 @@ class SalesOrderController extends Controller
     ) {}
 
     /**
-     * Display the POS sales terminal, quotes, and historical sales orders.
+     * Display the POS sales terminal, quotes, sales notes, and historical sales orders.
      */
     public function index(Request $request, Company $company): Response|JsonResponse
     {
         /** @var CompanyContext|null $context */
         $context = $request->attributes->get('company_context');
         $effectiveCompany = $context instanceof CompanyContext ? $context->company : $company;
+        $companyCurrency = CountryFiscalRegistry::currencyForCountry($effectiveCompany->country_code);
 
         $search = $request->string('search')->trim()->toString();
         $warehouseFilter = $request->input('warehouse_id');
         $paymentFilter = $request->input('payment_method');
+        $statusFilter = $request->string('status', 'all')->toString();
         $dateFilter = $request->input('date');
 
         $ordersQuery = SalesOrder::with(['customer', 'warehouse', 'priceList', 'items'])
+            ->withExists([
+                'electronicDocuments as has_active_electronic_document' => fn ($q) => $q->whereNotIn('status', [
+                    ElectronicDocumentStatus::Rejected->value,
+                    ElectronicDocumentStatus::Voided->value,
+                ]),
+            ])
             ->orderByDesc('created_at')
             ->orderByDesc('id');
 
@@ -69,6 +82,10 @@ class SalesOrderController extends Controller
 
         if (! empty($paymentFilter) && $paymentFilter !== 'all') {
             $ordersQuery->where('payment_method', $paymentFilter);
+        }
+
+        if ($statusFilter !== '' && $statusFilter !== 'all') {
+            $ordersQuery->where('status', $statusFilter);
         }
 
         if (! empty($dateFilter)) {
@@ -104,10 +121,53 @@ class SalesOrderController extends Controller
             'status' => $o->status->value,
             'status_label' => $o->status->label(),
             'stock_deducted' => $o->stock_deducted,
+            'has_active_electronic_document' => (bool) ($o->getAttribute('has_active_electronic_document') ?? false),
             'items_count' => $o->items->count(),
             'notes' => $o->notes,
             'created_at' => $o->created_at?->toIso8601String(),
         ]);
+
+        $salesNotes = SalesNote::with(['customer', 'warehouse', 'priceList', 'items'])
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
+            ->limit(100)
+            ->get()
+            ->map(fn (SalesNote $n) => [
+                'id' => $n->id,
+                'note_number' => $n->note_number,
+                'customer' => $n->customer ? [
+                    'id' => $n->customer->id,
+                    'name' => $n->customer->name,
+                    'document_type' => $n->customer->document_type->value,
+                    'document_number' => $n->customer->document_number,
+                ] : null,
+                'warehouse' => [
+                    'id' => $n->warehouse->id,
+                    'name' => $n->warehouse->name,
+                    'code' => $n->warehouse->code,
+                ],
+                'price_list' => $n->priceList ? [
+                    'id' => $n->priceList->id,
+                    'name' => $n->priceList->name,
+                ] : null,
+                'currency_code' => $n->currency_code,
+                'discount_amount' => (float) $n->discount_amount,
+                'subtotal' => (float) $n->subtotal,
+                'tax_amount' => (float) $n->tax_amount,
+                'total_amount' => (float) $n->total_amount,
+                'payment_method' => $n->payment_method->value,
+                'payment_method_label' => $n->payment_method->label(),
+                'status' => $n->status->value,
+                'status_label' => $n->status->label(),
+                'stock_deducted' => $n->stock_deducted,
+                'items_count' => $n->items->count(),
+                'notes' => $n->notes,
+                'cancellation_reason' => $n->cancellation_reason,
+                'created_at' => $n->created_at?->toIso8601String(),
+            ]);
+
+        $today = Carbon::today();
+        $startOfMonth = Carbon::now()->startOfMonth();
 
         $quotes = SalesQuote::with(['customer', 'warehouse', 'items'])
             ->orderByDesc('created_at')
@@ -120,6 +180,8 @@ class SalesOrderController extends Controller
                 'customer' => $q->customer ? [
                     'id' => $q->customer->id,
                     'name' => $q->customer->name,
+                    'document_type' => $q->customer->document_type->value,
+                    'document_number' => $q->customer->document_number,
                 ] : null,
                 'warehouse' => [
                     'id' => $q->warehouse->id,
@@ -128,6 +190,10 @@ class SalesOrderController extends Controller
                 ],
                 'currency_code' => $q->currency_code,
                 'valid_until' => $q->valid_until?->toDateString(),
+                'is_expired' => $q->status === SalesQuoteStatus::Expired
+                    || ($q->valid_until !== null
+                        && $q->valid_until->lt($today)
+                        && ! in_array($q->status, [SalesQuoteStatus::Converted, SalesQuoteStatus::Rejected], true)),
                 'discount_amount' => (float) $q->discount_amount,
                 'subtotal' => (float) $q->subtotal,
                 'tax_amount' => (float) $q->tax_amount,
@@ -135,11 +201,12 @@ class SalesOrderController extends Controller
                 'status' => $q->status->value,
                 'status_label' => $q->status->label(),
                 'items_count' => $q->items->count(),
+                'notes' => $q->notes,
                 'created_at' => $q->created_at?->toIso8601String(),
             ]);
 
         $posProducts = Product::where('is_active', true)
-            ->with(['unitOfMeasure', 'prices.priceList', 'stocks'])
+            ->with(['unitOfMeasure', 'prices.priceList', 'stocks', 'primaryImage', 'images'])
             ->orderBy('name')
             ->get()
             ->map(fn (Product $p) => [
@@ -147,6 +214,7 @@ class SalesOrderController extends Controller
                 'sku' => $p->sku,
                 'name' => $p->name,
                 'barcode' => $p->barcode,
+                'primary_image_url' => $p->primary_image_url,
                 'item_type' => $p->item_type ? $p->item_type->value : 'standard',
                 'is_physical' => $p->item_type ? $p->item_type->isPhysical() : true,
                 'tax_classification' => $p->tax_classification ? $p->tax_classification->value : 'taxable_18',
@@ -157,7 +225,7 @@ class SalesOrderController extends Controller
                     'name' => $p->unitOfMeasure->name,
                 ],
                 'cost_price' => $p->cost_price !== null ? (float) $p->cost_price : null,
-                'total_stock' => $p->total_stock,
+                'total_stock' => (float) $p->stocks->sum(fn (ProductStock $s) => (float) $s->current_quantity),
                 'prices' => $p->prices->map(fn ($pr) => [
                     'price_list_id' => $pr->price_list_id,
                     'min_quantity' => (float) $pr->min_quantity,
@@ -202,15 +270,18 @@ class SalesOrderController extends Controller
                 'is_default' => $pl->is_default,
             ]);
 
-        $today = Carbon::today();
-        $startOfMonth = Carbon::now()->startOfMonth();
+        $todayOrders = SalesOrder::whereDate('created_at', $today)->where('status', SalesOrderStatus::Completed);
+        $todayNotes = SalesNote::whereDate('created_at', $today)->where('status', SalesNoteStatus::Issued);
+        $todayTotal = (float) $todayOrders->sum('total_amount') + (float) $todayNotes->sum('total_amount');
+        $todayCount = $todayOrders->count() + $todayNotes->count();
 
-        $todayOrders = SalesOrder::whereDate('created_at', $today)->where('status', 'completed');
-        $todayTotal = (float) $todayOrders->sum('total_amount');
-        $todayCount = $todayOrders->count();
-
-        $monthOrders = SalesOrder::where('created_at', '>=', $startOfMonth)->where('status', 'completed');
-        $monthTotal = (float) $monthOrders->sum('total_amount');
+        $monthOrdersTotal = (float) SalesOrder::where('created_at', '>=', $startOfMonth)
+            ->where('status', SalesOrderStatus::Completed)
+            ->sum('total_amount');
+        $monthNotesTotal = (float) SalesNote::where('created_at', '>=', $startOfMonth)
+            ->where('status', SalesNoteStatus::Issued)
+            ->sum('total_amount');
+        $monthTotal = $monthOrdersTotal + $monthNotesTotal;
 
         $canCreateOrder = $context instanceof CompanyContext
             ? $context->hasPermission('sales.orders.create')
@@ -227,8 +298,10 @@ class SalesOrderController extends Controller
                 'legal_name' => $effectiveCompany->legal_name,
                 'trade_name' => $effectiveCompany->trade_name,
                 'slug' => $effectiveCompany->slug,
+                'currency' => $companyCurrency,
             ],
             'orders' => $orders,
+            'sales_notes' => $salesNotes,
             'quotes' => $quotes,
             'products' => $posProducts,
             'warehouses' => $warehouses,
@@ -239,12 +312,14 @@ class SalesOrderController extends Controller
                 'today_count' => $todayCount,
                 'month_total' => $monthTotal,
                 'total_orders' => SalesOrder::count(),
+                'notes_count' => SalesNote::count(),
                 'quotes_count' => SalesQuote::count(),
             ],
             'filters' => [
                 'search' => $search,
                 'warehouse_id' => $warehouseFilter,
                 'payment_method' => $paymentFilter,
+                'status' => $statusFilter,
                 'date' => $dateFilter,
             ],
             'permissions' => [
@@ -268,6 +343,11 @@ class SalesOrderController extends Controller
     public function store(StoreSalesOrderRequest $request, Company $company): JsonResponse|RedirectResponse
     {
         $data = $request->validated();
+
+        /** @var CompanyContext|null $context */
+        $context = $request->attributes->get('company_context');
+        $effectiveCompany = $context instanceof CompanyContext ? $context->company : $company;
+        $companyCurrency = CountryFiscalRegistry::currencyForCountry($effectiveCompany->country_code);
 
         /** @var Warehouse $warehouse */
         $warehouse = Warehouse::findOrFail((int) $data['warehouse_id']);
@@ -309,7 +389,8 @@ class SalesOrderController extends Controller
             notes: $data['notes'] ?? null,
             discountType: $discountType,
             discountValue: $discountValue,
-            initialStatus: $initialStatus
+            initialStatus: $initialStatus,
+            defaultCurrency: $companyCurrency['code']
         );
 
         if ($request->wantsJson()) {
@@ -340,6 +421,11 @@ class SalesOrderController extends Controller
     {
         $data = $request->validated();
 
+        /** @var CompanyContext|null $context */
+        $context = $request->attributes->get('company_context');
+        $effectiveCompany = $context instanceof CompanyContext ? $context->company : $company;
+        $companyCurrency = CountryFiscalRegistry::currencyForCountry($effectiveCompany->country_code);
+
         /** @var Warehouse $warehouse */
         $warehouse = Warehouse::findOrFail((int) $data['warehouse_id']);
         $customer = ! empty($data['customer_id']) ? Customer::find((int) $data['customer_id']) : null;
@@ -361,7 +447,8 @@ class SalesOrderController extends Controller
             discountType: $discountType,
             discountValue: $discountValue,
             actor: $request->user(),
-            notes: $data['notes'] ?? null
+            notes: $data['notes'] ?? null,
+            defaultCurrency: $companyCurrency['code']
         );
 
         if ($request->wantsJson()) {
@@ -417,6 +504,30 @@ class SalesOrderController extends Controller
         }
 
         return back()->with('success', "Cotización convertida en orden {$order->order_number}.");
+    }
+
+    /**
+     * Reject a sales quote.
+     */
+    public function rejectQuote(Request $request, Company $company, int|string $quote): JsonResponse|RedirectResponse
+    {
+        /** @var SalesQuote $record */
+        $record = SalesQuote::findOrFail((int) $quote);
+        $rejected = $this->quoteService->rejectQuote($record, $request->user());
+
+        if ($request->wantsJson()) {
+            return response()->json([
+                'status' => 'ok',
+                'message' => "Cotización {$rejected->quote_number} rechazada.",
+                'quote' => [
+                    'id' => $rejected->id,
+                    'quote_number' => $rejected->quote_number,
+                    'status' => $rejected->status->value,
+                ],
+            ]);
+        }
+
+        return back()->with('success', "Cotización {$rejected->quote_number} rechazada.");
     }
 
     /**
@@ -500,12 +611,19 @@ class SalesOrderController extends Controller
     {
         /** @var SalesOrder $so */
         $so = SalesOrder::with(['customer', 'warehouse', 'priceList', 'items.unitOfMeasure', 'user'])
+            ->withExists([
+                'electronicDocuments as has_active_electronic_document' => fn ($q) => $q->whereNotIn('status', [
+                    ElectronicDocumentStatus::Rejected->value,
+                    ElectronicDocumentStatus::Voided->value,
+                ]),
+            ])
             ->findOrFail((int) $order);
 
         return response()->json([
             'status' => 'ok',
             'order' => [
                 'id' => $so->id,
+                'document_number' => $so->order_number,
                 'order_number' => $so->order_number,
                 'created_at' => $so->created_at?->format('d/m/Y H:i:s'),
                 'customer' => $so->customer ? [
@@ -528,9 +646,12 @@ class SalesOrderController extends Controller
                 'tax_amount' => (float) $so->tax_amount,
                 'total_amount' => (float) $so->total_amount,
                 'payment_method' => $so->payment_method->label(),
-                'status' => $so->status->label(),
+                'status' => $so->status->value,
+                'status_label' => $so->status->label(),
                 'stock_deducted' => $so->stock_deducted,
+                'has_active_electronic_document' => (bool) ($so->getAttribute('has_active_electronic_document') ?? false),
                 'notes' => $so->notes,
+                'cancellation_reason' => $so->cancellation_reason,
                 'user_name' => $so->user ? $so->user->name : 'Sistema',
                 'items' => $so->items->map(fn (SalesOrderItem $item) => [
                     'id' => $item->id,

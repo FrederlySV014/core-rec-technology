@@ -6,6 +6,7 @@ use App\Models\User;
 use App\Modules\Access\Models\CompanyRole;
 use App\Modules\Access\Models\MembershipRole;
 use App\Modules\Companies\Models\Company;
+use App\Modules\Companies\Models\CompanyLocation;
 use App\Modules\Identity\Enums\MembershipStatus;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Model;
@@ -19,10 +20,12 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  * @property int $user_id
  * @property MembershipStatus $status
  * @property bool $is_owner
+ * @property int|null $default_location_id
  * @property CarbonInterface|null $created_at
  * @property CarbonInterface|null $updated_at
  * @property-read User $user
  * @property-read Company $company
+ * @property-read CompanyLocation|null $defaultLocation
  */
 class Membership extends Model
 {
@@ -43,6 +46,7 @@ class Membership extends Model
         'user_id',
         'status',
         'is_owner',
+        'default_location_id',
     ];
 
     /**
@@ -55,6 +59,7 @@ class Membership extends Model
         return [
             'status' => MembershipStatus::class,
             'is_owner' => 'boolean',
+            'default_location_id' => 'integer',
         ];
     }
 
@@ -76,6 +81,16 @@ class Membership extends Model
     public function user(): BelongsTo
     {
         return $this->belongsTo(User::class);
+    }
+
+    /**
+     * Default operational branch assigned to this member within the company.
+     *
+     * @return BelongsTo<CompanyLocation, $this>
+     */
+    public function defaultLocation(): BelongsTo
+    {
+        return $this->belongsTo(CompanyLocation::class, 'default_location_id');
     }
 
     /**

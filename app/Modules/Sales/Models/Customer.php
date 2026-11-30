@@ -22,6 +22,8 @@ use Illuminate\Support\Carbon;
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
  * @property-read Collection<int, SalesOrder> $salesOrders
+ * @property-read Collection<int, SalesQuote> $salesQuotes
+ * @property-read Collection<int, SalesNote> $salesNotes
  */
 class Customer extends TenantModel
 {
@@ -79,6 +81,26 @@ class Customer extends TenantModel
     public function salesOrders(): HasMany
     {
         return $this->hasMany(SalesOrder::class, 'customer_id');
+    }
+
+    /**
+     * Sales quotes associated with this customer.
+     *
+     * @return HasMany<SalesQuote, $this>
+     */
+    public function salesQuotes(): HasMany
+    {
+        return $this->hasMany(SalesQuote::class, 'customer_id');
+    }
+
+    /**
+     * Sales notes associated with this customer.
+     *
+     * @return HasMany<SalesNote, $this>
+     */
+    public function salesNotes(): HasMany
+    {
+        return $this->hasMany(SalesNote::class, 'customer_id');
     }
 
     /**

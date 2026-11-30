@@ -20,6 +20,7 @@ export type CurrentCompanyAuthContext = {
     legal_name: string;
     trade_name: string | null;
     slug: string;
+    logo_url?: string | null;
     is_owner: boolean;
     is_read_only: boolean;
     validity_status: string;
@@ -27,10 +28,23 @@ export type CurrentCompanyAuthContext = {
     effective_permissions: string[];
 };
 
+export type AuthorizedCompanyItem = {
+    id: number;
+    legal_name: string;
+    trade_name: string | null;
+    slug: string;
+    tax_id_type: string;
+    tax_id: string;
+    logo_url: string | null;
+    is_owner: boolean;
+    provisioning_status: string;
+};
+
 export type Auth = {
     user: User;
     platform?: PlatformAuthContext;
     currentCompany?: CurrentCompanyAuthContext | null;
+    authorizedCompanies?: AuthorizedCompanyItem[];
 };
 
 export type TwoFactorSetupData = {

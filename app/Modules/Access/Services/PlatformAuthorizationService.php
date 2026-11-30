@@ -23,6 +23,21 @@ class PlatformAuthorizationService
     }
 
     /**
+     * Determine whether the user holds an active super_admin platform role.
+     */
+    public function isSuperAdmin(User $user): bool
+    {
+        if ($user->status !== UserStatus::Active) {
+            return false;
+        }
+
+        return $user->platformRoles()
+            ->wherePivotNull('suspended_at')
+            ->where('slug', 'super_admin')
+            ->exists();
+    }
+
+    /**
      * Determine whether the user has a specific platform permission.
      * Platform permissions are strictly scoped to PermissionScope::Platform.
      */

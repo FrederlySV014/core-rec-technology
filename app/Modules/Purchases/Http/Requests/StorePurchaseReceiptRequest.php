@@ -6,6 +6,7 @@ use App\Modules\Inventory\Models\Warehouse;
 use App\Modules\Purchases\Models\PurchaseOrderItem;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\Validator;
 
 class StorePurchaseReceiptRequest extends FormRequest
 {
@@ -47,5 +48,37 @@ class StorePurchaseReceiptRequest extends FormRequest
             'items.required' => 'Debe indicar al menos un ítem recibido.',
             'items.*.received_quantity.min' => 'La cantidad recibida debe ser mayor a cero.',
         ];
+    }
+
+    /**
+     * Reject duplicate purchase order item IDs within the same receipt payload.
+     */
+    public function withValidator(Validator $validator): void
+    {
+        $validator->after(function (Validator $validator): void {
+            $items = $this->input('items', []);
+            if (! is_array($items)) {
+                return;
+            }
+
+            $seenItemIds = [];
+            foreach ($items as $idx => $line) {
+                if (! is_array($line) || ! isset($line['purchase_order_item_id']) || ! is_numeric($line['purchase_order_item_id'])) {
+                    continue;
+                }
+
+                $itemId = (int) $line['purchase_order_item_id'];
+                if (in_array($itemId, $seenItemIds, true)) {
+                    $validator->errors()->add(
+                        "items.{$idx}.purchase_order_item_id",
+                        'No se puede repetir la misma línea de orden de compra dentro de una misma recepción.'
+                    );
+
+                    continue;
+                }
+
+                $seenItemIds[] = $itemId;
+            }
+        });
     }
 }

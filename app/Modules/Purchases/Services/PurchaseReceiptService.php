@@ -73,9 +73,17 @@ class PurchaseReceiptService
 
             // Validate every incoming receipt line before creating any records
             $validatedLines = [];
+            $seenItemIds = [];
             foreach ($itemsData as $idx => $entry) {
                 $itemId = (int) $entry['purchase_order_item_id'];
                 $qtyToReceive = (float) $entry['received_quantity'];
+
+                if (in_array($itemId, $seenItemIds, true)) {
+                    throw ValidationException::withMessages([
+                        "items.{$idx}.purchase_order_item_id" => 'No se puede repetir la misma línea de orden de compra dentro de una misma recepción.',
+                    ]);
+                }
+                $seenItemIds[] = $itemId;
 
                 /** @var PurchaseOrderItem|null $orderItem */
                 $orderItem = $orderItemsById->get($itemId);
@@ -149,23 +157,27 @@ class PurchaseReceiptService
                     ]);
                 }
 
-                // Atomically record inventory inflow ONLY for the received quantity
-                $noteText = "Recepción {$receipt->receipt_number} (OC {$lockedOrder->order_number})";
-                if ($supplierDocumentNumber) {
-                    $noteText .= " — Doc: {$supplierDocumentNumber}";
-                }
+                // Atomically record inventory inflow ONLY for physical products and received quantity
+                $isPhysicalProduct = $orderItem->product->item_type === null || $orderItem->product->item_type->isPhysical();
 
-                $this->inventoryService->recordMovement(
-                    product: $orderItem->product,
-                    warehouse: $targetWarehouse,
-                    type: StockMovementType::Purchase,
-                    quantity: $receivedQty,
-                    actor: $actor,
-                    unitCost: $unitCost,
-                    notes: $noteText,
-                    referenceType: 'purchase_receipt',
-                    referenceId: $receipt->id
-                );
+                if ($isPhysicalProduct) {
+                    $noteText = "Recepción {$receipt->receipt_number} (OC {$lockedOrder->order_number})";
+                    if ($supplierDocumentNumber) {
+                        $noteText .= " — Doc: {$supplierDocumentNumber}";
+                    }
+
+                    $this->inventoryService->recordMovement(
+                        product: $orderItem->product,
+                        warehouse: $targetWarehouse,
+                        type: StockMovementType::Purchase,
+                        quantity: $receivedQty,
+                        actor: $actor,
+                        unitCost: $unitCost,
+                        notes: $noteText,
+                        referenceType: 'purchase_receipt',
+                        referenceId: $receipt->id
+                    );
+                }
             }
 
             // Re-evaluate PurchaseOrder status based on all order items

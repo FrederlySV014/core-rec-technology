@@ -4,12 +4,17 @@ use App\Http\Controllers\Auth\CompanyInvitationController;
 use App\Http\Controllers\Company\CompanyMemberController;
 use App\Http\Controllers\Company\CompanyOwnershipTransferController;
 use App\Http\Controllers\Company\CompanyRoleController;
+use App\Http\Controllers\Company\CompanySettingsController;
+use App\Http\Controllers\Platform\PlatformAuditController;
 use App\Http\Controllers\Platform\PlatformBillingController;
 use App\Http\Controllers\Platform\PlatformCompanyController;
 use App\Http\Controllers\Platform\PlatformDashboardController;
+use App\Http\Controllers\Platform\PlatformGeocodingController;
 use App\Http\Controllers\Platform\PlatformLicenseController;
+use App\Http\Controllers\Platform\PlatformOperationsController;
 use App\Http\Controllers\Platform\PlatformProvisioningController;
 use App\Http\Controllers\Platform\PlatformStaffController;
+use App\Http\Controllers\Public\InvoiceCheckoutController;
 use App\Modules\Access\Models\CompanyRole;
 use App\Modules\Catalog\Http\Controllers\BrandController;
 use App\Modules\Catalog\Http\Controllers\CategoryController;
@@ -26,6 +31,7 @@ use App\Modules\Inventory\Http\Controllers\InventoryStockController;
 use App\Modules\Inventory\Http\Controllers\WarehouseController;
 use App\Modules\Purchases\Http\Controllers\PurchaseController;
 use App\Modules\Purchases\Http\Controllers\SupplierController;
+use App\Modules\Reports\Http\Controllers\ReportsController;
 use App\Modules\Sales\Http\Controllers\CustomerController;
 use App\Modules\Sales\Http\Controllers\SalesNoteController;
 use App\Modules\Sales\Http\Controllers\SalesOrderController;
@@ -39,6 +45,10 @@ Route::model('membership', Membership::class);
 Route::model('role', CompanyRole::class);
 
 Route::inertia('/', 'welcome')->name('home');
+
+Route::get('pay/{paymentToken}', [InvoiceCheckoutController::class, 'show'])
+    ->where('paymentToken', '[A-Za-z0-9_\-]+')
+    ->name('billing.checkout.show');
 
 Route::middleware(['auth', 'verified'])->group(function () {
     Route::get('dashboard', [PlatformDashboardController::class, 'index'])->name('dashboard');
@@ -60,6 +70,22 @@ Route::middleware(['auth', 'verified'])->group(function () {
         Route::patch('companies/{company}/status', [PlatformCompanyController::class, 'updateStatus'])
             ->middleware('platform.can:platform.companies.manage')
             ->name('platform.companies.status');
+
+        Route::post('companies/{company}/fiscal-identity/correct', [PlatformCompanyController::class, 'correctFiscalIdentity'])
+            ->middleware('platform.can:platform.companies.manage')
+            ->name('platform.companies.fiscal-identity.correct');
+
+        Route::post('companies/{company}/owner/resend-setup', [PlatformCompanyController::class, 'resendOwnerSetup'])
+            ->middleware('platform.can:platform.companies.manage')
+            ->name('platform.companies.owner.resend-setup');
+
+        Route::get('geocoding/search', [PlatformGeocodingController::class, 'search'])
+            ->middleware(['platform.can:platform.companies.view', 'throttle:30,1'])
+            ->name('platform.geocoding.search');
+
+        Route::get('geocoding/reverse', [PlatformGeocodingController::class, 'reverse'])
+            ->middleware(['platform.can:platform.companies.view', 'throttle:30,1'])
+            ->name('platform.geocoding.reverse');
 
         Route::get('licenses', [PlatformLicenseController::class, 'index'])
             ->middleware('platform.can:platform.licenses.view')
@@ -85,9 +111,17 @@ Route::middleware(['auth', 'verified'])->group(function () {
             ->middleware('platform.can:platform.modules.manage')
             ->name('platform.modules.status');
 
+        Route::put('modules/{module}', [PlatformLicenseController::class, 'updateModule'])
+            ->middleware('platform.can:platform.modules.manage')
+            ->name('platform.modules.update');
+
         Route::get('billing', [PlatformBillingController::class, 'index'])
             ->middleware('platform.can:platform.billing.view')
             ->name('platform.billing.index');
+
+        Route::get('billing/invoices/export', [PlatformBillingController::class, 'exportInvoices'])
+            ->middleware('platform.can:platform.billing.view')
+            ->name('platform.billing.invoices.export');
 
         Route::post('billing/plans', [PlatformBillingController::class, 'storePlan'])
             ->middleware('platform.can:platform.billing.manage')
@@ -100,6 +134,14 @@ Route::middleware(['auth', 'verified'])->group(function () {
         Route::post('billing/invoices', [PlatformBillingController::class, 'storeInvoice'])
             ->middleware('platform.can:platform.billing.manage')
             ->name('platform.billing.invoices.store');
+
+        Route::post('billing/cycle/run', [PlatformBillingController::class, 'runCycle'])
+            ->middleware('platform.can:platform.billing.manage')
+            ->name('platform.billing.cycle.run');
+
+        Route::get('billing/invoices/{invoice}/evidence', [PlatformBillingController::class, 'downloadEvidence'])
+            ->middleware('platform.can:platform.billing.view')
+            ->name('platform.billing.invoices.evidence');
 
         Route::post('billing/invoices/{invoice}/pay', [PlatformBillingController::class, 'recordPayment'])
             ->middleware('platform.can:platform.billing.manage')
@@ -119,19 +161,50 @@ Route::middleware(['auth', 'verified'])->group(function () {
 
         Route::put('staff/{user}/roles', [PlatformStaffController::class, 'updateRoles'])
             ->middleware('platform.can:platform.staff.manage')
+            ->whereNumber('user')
             ->name('platform.staff.roles.update');
 
         Route::post('staff/{user}/toggle-suspension', [PlatformStaffController::class, 'toggleSuspension'])
             ->middleware('platform.can:platform.staff.manage')
+            ->whereNumber('user')
             ->name('platform.staff.suspension.toggle');
+
+        Route::post('staff/{user}/terminate-sessions', [PlatformStaffController::class, 'terminateSessions'])
+            ->middleware('platform.can:platform.staff.manage')
+            ->whereNumber('user')
+            ->name('platform.staff.sessions.terminate');
+
+        Route::post('staff/{user}/resend-onboarding', [PlatformStaffController::class, 'resendOnboarding'])
+            ->middleware('platform.can:platform.staff.manage')
+            ->whereNumber('user')
+            ->name('platform.staff.onboarding.resend');
 
         Route::delete('staff/{user}', [PlatformStaffController::class, 'destroy'])
             ->middleware('platform.can:platform.staff.manage')
+            ->whereNumber('user')
             ->name('platform.staff.destroy');
 
-        Route::get('audit', [PlatformStaffController::class, 'audit'])
+        Route::post('roles', [PlatformStaffController::class, 'storeRole'])
+            ->middleware('platform.can:platform.staff.manage')
+            ->name('platform.roles.store');
+
+        Route::put('roles/{platformRole}', [PlatformStaffController::class, 'updateRole'])
+            ->middleware('platform.can:platform.staff.manage')
+            ->whereNumber('platformRole')
+            ->name('platform.roles.update');
+
+        Route::delete('roles/{platformRole}', [PlatformStaffController::class, 'destroyRole'])
+            ->middleware('platform.can:platform.staff.manage')
+            ->whereNumber('platformRole')
+            ->name('platform.roles.destroy');
+
+        Route::get('audit', [PlatformAuditController::class, 'index'])
             ->middleware('platform.can:platform.audit.view')
             ->name('platform.audit.index');
+
+        Route::get('audit/export', [PlatformAuditController::class, 'export'])
+            ->middleware('platform.can:platform.audit.view')
+            ->name('platform.audit.export');
 
         Route::get('companies/{company}/provisioning', [PlatformProvisioningController::class, 'status'])
             ->middleware('platform.can:platform.provisioning.view')
@@ -148,11 +221,68 @@ Route::middleware(['auth', 'verified'])->group(function () {
         Route::post('companies/{company}/provision/migrate', [PlatformProvisioningController::class, 'migrate'])
             ->middleware('platform.can:platform.provisioning.manage')
             ->name('platform.provisioning.migrate');
+
+        Route::get('operations', [PlatformOperationsController::class, 'index'])
+            ->middleware('platform.can:platform.provisioning.view')
+            ->name('platform.operations.index');
+
+        Route::post('operations/migrate-fleet', [PlatformOperationsController::class, 'migrateFleet'])
+            ->middleware('platform.can:platform.provisioning.manage')
+            ->name('platform.operations.migrate-fleet');
+
+        Route::post('operations/dunning/run', [PlatformOperationsController::class, 'runDunning'])
+            ->middleware('platform.can:platform.billing.manage')
+            ->name('platform.operations.dunning.run');
+
+        Route::post('operations/failed-jobs/{uuid}/retry', [PlatformOperationsController::class, 'retryFailedJob'])
+            ->middleware('platform.can:platform.provisioning.manage')
+            ->name('platform.operations.jobs.retry');
+
+        Route::delete('operations/failed-jobs/{uuid}', [PlatformOperationsController::class, 'forgetFailedJob'])
+            ->middleware('platform.can:platform.provisioning.manage')
+            ->name('platform.operations.jobs.forget');
     });
 
     // Commercial Context Routes: /app/{company:slug}
     Route::prefix('app/{company:slug}')->middleware(['company.context', 'privileged.2fa:company'])->group(function () {
         Route::get('/', [CompanyWorkspaceController::class, 'index'])->name('company.workspace');
+
+        // Company Operational Profile & Branches (Central DB)
+        Route::get('settings', [CompanySettingsController::class, 'index'])
+            ->middleware('company.can:commercial.company.view,read_only')
+            ->name('company.settings.index');
+
+        Route::post('settings/profile', [CompanySettingsController::class, 'updateProfile'])
+            ->middleware('company.can:commercial.company.update,mutable')
+            ->name('company.settings.profile.update');
+
+        Route::post('settings/locations', [CompanySettingsController::class, 'storeLocation'])
+            ->middleware('company.can:commercial.company.update,mutable')
+            ->name('company.settings.locations.store');
+
+        Route::put('settings/locations/{location}', [CompanySettingsController::class, 'updateLocation'])
+            ->middleware('company.can:commercial.company.update,mutable')
+            ->name('company.settings.locations.update');
+
+        Route::post('settings/locations/{location}/primary', [CompanySettingsController::class, 'setPrimaryLocation'])
+            ->middleware('company.can:commercial.company.update,mutable')
+            ->name('company.settings.locations.primary');
+
+        Route::patch('settings/locations/{location}/toggle-status', [CompanySettingsController::class, 'toggleLocationStatus'])
+            ->middleware('company.can:commercial.company.update,mutable')
+            ->name('company.settings.locations.toggle-status');
+
+        Route::delete('settings/locations/{location}', [CompanySettingsController::class, 'destroyLocation'])
+            ->middleware('company.can:commercial.company.update,mutable')
+            ->name('company.settings.locations.destroy');
+
+        Route::get('geocoding/search', [PlatformGeocodingController::class, 'search'])
+            ->middleware(['company.can:commercial.company.view,read_only', 'throttle:30,1'])
+            ->name('company.geocoding.search');
+
+        Route::get('geocoding/reverse', [PlatformGeocodingController::class, 'reverse'])
+            ->middleware(['company.can:commercial.company.view,read_only', 'throttle:30,1'])
+            ->name('company.geocoding.reverse');
 
         // Commercial Database Routes (require active tenant connection and valid identity)
         Route::middleware(['tenant.connection'])->group(function () {
@@ -187,6 +317,10 @@ Route::middleware(['auth', 'verified'])->group(function () {
                 Route::get('/', [ProductCatalogController::class, 'index'])
                     ->middleware('company.can:inventory.products.view,read_only')
                     ->name('company.catalog.index');
+
+                Route::post('bootstrap-defaults', [ProductCatalogController::class, 'bootstrapDefaults'])
+                    ->middleware('company.can:inventory.units.manage|inventory.prices.manage,mutable')
+                    ->name('company.catalog.bootstrap-defaults');
 
                 // Categories
                 Route::post('categories', [CategoryController::class, 'store'])
@@ -261,6 +395,10 @@ Route::middleware(['auth', 'verified'])->group(function () {
                     ->middleware('company.can:inventory.products.manage,mutable')
                     ->name('company.catalog.products.store');
 
+                Route::post('products/variants/bulk', [ProductController::class, 'storeVariantsBulk'])
+                    ->middleware('company.can:inventory.products.manage,mutable')
+                    ->name('company.catalog.products.variants.bulk');
+
                 Route::put('products/{product}', [ProductController::class, 'update'])
                     ->middleware('company.can:inventory.products.manage,mutable')
                     ->name('company.catalog.products.update');
@@ -305,6 +443,10 @@ Route::middleware(['auth', 'verified'])->group(function () {
                 Route::get('/', [InventoryStockController::class, 'index'])
                     ->middleware('company.can:inventory.stock.view,read_only')
                     ->name('company.inventory.index');
+
+                Route::post('bootstrap-default-warehouse', [InventoryStockController::class, 'bootstrapDefaultWarehouse'])
+                    ->middleware('company.can:inventory.warehouses.manage,mutable')
+                    ->name('company.inventory.bootstrap-default-warehouse');
 
                 Route::post('adjust', [InventoryStockController::class, 'adjust'])
                     ->middleware('company.can:inventory.stock.adjust,mutable')
@@ -403,6 +545,10 @@ Route::middleware(['auth', 'verified'])->group(function () {
                     ->middleware('company.can:purchases.orders.manage,mutable')
                     ->name('company.purchases.quotes.convert');
 
+                Route::post('quotes/{quote}/reject', [PurchaseController::class, 'rejectQuote'])
+                    ->middleware('company.can:purchases.orders.manage,mutable')
+                    ->name('company.purchases.quotes.reject');
+
                 // Purchase Orders & Goods Receipts
                 Route::post('orders', [PurchaseController::class, 'storeOrder'])
                     ->middleware('company.can:purchases.orders.manage,mutable')
@@ -430,6 +576,10 @@ Route::middleware(['auth', 'verified'])->group(function () {
                 Route::get('/', [CustomerController::class, 'index'])
                     ->middleware('company.can:sales.customers.view,read_only')
                     ->name('company.customers.index');
+
+                Route::get('{customer}', [CustomerController::class, 'show'])
+                    ->middleware('company.can:sales.customers.view,read_only')
+                    ->name('company.customers.show');
 
                 Route::post('/', [CustomerController::class, 'store'])
                     ->middleware('company.can:sales.customers.manage,mutable')
@@ -466,10 +616,18 @@ Route::middleware(['auth', 'verified'])->group(function () {
                     ->middleware('company.can:sales.orders.create,mutable')
                     ->name('company.sales.quotes.convert');
 
+                Route::post('quotes/{quote}/reject', [SalesOrderController::class, 'rejectQuote'])
+                    ->middleware('company.can:sales.orders.create,mutable')
+                    ->name('company.sales.quotes.reject');
+
                 // Sales Notes (Fase 23)
                 Route::post('notes', [SalesNoteController::class, 'store'])
                     ->middleware('company.can:sales.orders.create,mutable')
                     ->name('company.sales.notes.store');
+
+                Route::get('notes/{note}', [SalesNoteController::class, 'show'])
+                    ->middleware('company.can:sales.orders.view,read_only')
+                    ->name('company.sales.notes.show');
 
                 Route::post('notes/{note}/cancel', [SalesNoteController::class, 'cancel'])
                     ->middleware('company.can:sales.orders.cancel,mutable')
@@ -506,6 +664,10 @@ Route::middleware(['auth', 'verified'])->group(function () {
                     ->middleware('company.can:billing.invoices.issue,mutable')
                     ->name('company.billing.series.store');
 
+                Route::patch('series/{series}', [ElectronicBillingController::class, 'updateSeries'])
+                    ->middleware('company.can:billing.invoices.issue,mutable')
+                    ->name('company.billing.series.update');
+
                 Route::post('orders/{order}/issue', [ElectronicBillingController::class, 'issueFromOrder'])
                     ->middleware('company.can:billing.invoices.issue,mutable')
                     ->name('company.billing.orders.issue');
@@ -514,6 +676,10 @@ Route::middleware(['auth', 'verified'])->group(function () {
                     ->middleware('company.can:billing.invoices.issue,mutable')
                     ->name('company.billing.notes.formalize');
 
+                Route::get('documents/{document}', [ElectronicBillingController::class, 'show'])
+                    ->middleware('company.can:billing.invoices.view,read_only')
+                    ->name('company.billing.documents.show');
+
                 Route::get('documents/{document}/xml', [ElectronicBillingController::class, 'downloadXml'])
                     ->middleware('company.can:billing.invoices.view,read_only')
                     ->name('company.billing.documents.xml');
@@ -521,6 +687,10 @@ Route::middleware(['auth', 'verified'])->group(function () {
                 Route::get('documents/{document}/cdr', [ElectronicBillingController::class, 'downloadCdr'])
                     ->middleware('company.can:billing.invoices.view,read_only')
                     ->name('company.billing.documents.cdr');
+
+                Route::get('documents/{document}/summary-xml', [ElectronicBillingController::class, 'downloadSummaryXml'])
+                    ->middleware('company.can:billing.invoices.view,read_only')
+                    ->name('company.billing.documents.summary-xml');
 
                 Route::post('documents/{document}/query-status', [ElectronicBillingController::class, 'queryStatus'])
                     ->middleware('company.can:billing.invoices.view,read_only')
@@ -553,6 +723,10 @@ Route::middleware(['auth', 'verified'])->group(function () {
                     ->middleware('company.can:storefront.api.manage,mutable')
                     ->name('company.integrations.storefront.keys.store');
 
+                Route::post('keys/{key}/rotate', [StorefrontIntegrationController::class, 'rotateKey'])
+                    ->middleware('company.can:storefront.api.manage,mutable')
+                    ->name('company.integrations.storefront.keys.rotate');
+
                 Route::patch('keys/{key}/toggle', [StorefrontIntegrationController::class, 'toggleKey'])
                     ->middleware('company.can:storefront.api.manage,mutable')
                     ->name('company.integrations.storefront.keys.toggle');
@@ -560,6 +734,17 @@ Route::middleware(['auth', 'verified'])->group(function () {
                 Route::delete('keys/{key}', [StorefrontIntegrationController::class, 'destroyKey'])
                     ->middleware('company.can:storefront.api.manage,mutable')
                     ->name('company.integrations.storefront.keys.destroy');
+            });
+
+            // Reports & Analytics (Fase 26)
+            Route::prefix('reports')->group(function () {
+                Route::get('/', [ReportsController::class, 'index'])
+                    ->middleware('company.can:reports.sales.view|reports.inventory.view,read_only')
+                    ->name('company.reports.index');
+
+                Route::get('export/{dataset}', [ReportsController::class, 'exportCsv'])
+                    ->middleware('company.can:reports.sales.view|reports.inventory.view,read_only')
+                    ->name('company.reports.export');
             });
         });
 
@@ -612,6 +797,10 @@ Route::middleware(['auth', 'verified'])->group(function () {
         Route::put('members/{membership}/roles', [CompanyMemberController::class, 'updateRoles'])
             ->middleware('company.can:commercial.members.assign_roles,security_admin')
             ->name('company.members.roles.update');
+
+        Route::patch('members/{membership}/location', [CompanyMemberController::class, 'updateLocation'])
+            ->middleware('company.can:commercial.members.assign_roles,security_admin')
+            ->name('company.members.location.update');
 
         // Company Roles CRUD with granular permissions
         Route::get('roles', [CompanyRoleController::class, 'index'])

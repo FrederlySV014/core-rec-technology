@@ -10,6 +10,8 @@ use App\Modules\Inventory\Http\Requests\UpdateWarehouseRequest;
 use App\Modules\Inventory\Models\Warehouse;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 
 class WarehouseController extends Controller
@@ -20,18 +22,24 @@ class WarehouseController extends Controller
     public function store(StoreWarehouseRequest $request, Company $company): JsonResponse|RedirectResponse
     {
         $data = $request->validated();
-        $isFirst = Warehouse::count() === 0;
 
-        if ($isFirst || ! empty($data['is_default'])) {
-            $data['is_default'] = true;
-            $data['is_active'] = true;
-        }
+        /** @var Warehouse $warehouse */
+        $warehouse = DB::connection('tenant')->transaction(function () use ($data): Warehouse {
+            $isFirst = Warehouse::count() === 0;
 
-        $warehouse = Warehouse::create($data);
+            if ($isFirst || ! empty($data['is_default'])) {
+                $data['is_default'] = true;
+                $data['is_active'] = true;
+            }
 
-        if ($warehouse->is_default) {
-            $warehouse->markAsDefault();
-        }
+            $created = Warehouse::create($data);
+
+            if ($created->is_default) {
+                $created->markAsDefault();
+            }
+
+            return $created;
+        });
 
         if ($request->wantsJson()) {
             return response()->json([
@@ -53,11 +61,25 @@ class WarehouseController extends Controller
         $wh = Warehouse::findOrFail((int) $warehouse);
         $data = $request->validated();
 
-        $wh->update($data);
-
-        if (! empty($data['is_default'])) {
-            $wh->markAsDefault();
+        if ($wh->is_default && array_key_exists('is_active', $data) && ! (bool) $data['is_active']) {
+            throw ValidationException::withMessages([
+                'is_active' => 'No se puede desactivar el almacén principal por defecto de la empresa.',
+            ]);
         }
+
+        if ($wh->is_default && array_key_exists('is_default', $data) && ! (bool) $data['is_default']) {
+            throw ValidationException::withMessages([
+                'is_default' => 'Debe designar otro almacén como principal antes de quitar la marca predeterminada a este almacén.',
+            ]);
+        }
+
+        DB::connection('tenant')->transaction(function () use ($wh, $data): void {
+            $wh->update($data);
+
+            if (! empty($data['is_default'])) {
+                $wh->markAsDefault();
+            }
+        });
 
         if ($request->wantsJson()) {
             return response()->json([
@@ -121,7 +143,7 @@ class WarehouseController extends Controller
     }
 
     /**
-     * Delete a warehouse if it has no stock or is not default.
+     * Delete a warehouse if it has no stock, Kardex history, or operational references and is not default.
      */
     public function destroy(Company $company, int|string $warehouse): JsonResponse|RedirectResponse
     {
@@ -134,14 +156,28 @@ class WarehouseController extends Controller
             ]);
         }
 
-        $hasStock = $wh->stocks()->where('current_quantity', '>', 0)->exists();
-        if ($hasStock) {
+        if ($wh->stocks()->where('current_quantity', '!=', 0)->exists()) {
             throw ValidationException::withMessages([
                 'warehouse' => 'No se puede eliminar un almacén que cuenta con existencias físicas registradas.',
             ]);
         }
 
-        $wh->delete();
+        if ($wh->movements()->exists()) {
+            throw ValidationException::withMessages([
+                'warehouse' => 'No se puede eliminar un almacén que cuenta con historial de movimientos en el Kardex. Puede desactivarlo en su lugar.',
+            ]);
+        }
+
+        $operationalRef = $this->findOperationalReference($wh);
+        if ($operationalRef !== null) {
+            throw ValidationException::withMessages([
+                'warehouse' => "No se puede eliminar este almacén porque está referenciado en {$operationalRef}. Puede desactivarlo en su lugar.",
+            ]);
+        }
+
+        DB::connection('tenant')->transaction(function () use ($wh): void {
+            $wh->delete();
+        });
 
         if (request()->wantsJson()) {
             return response()->json([
@@ -151,5 +187,33 @@ class WarehouseController extends Controller
         }
 
         return back()->with('success', 'Almacén eliminado exitosamente.');
+    }
+
+    /**
+     * Find any operational tenant table referencing the warehouse.
+     */
+    protected function findOperationalReference(Warehouse $warehouse): ?string
+    {
+        /** @var array<string, string> $tables */
+        $tables = [
+            'inventory_counts' => 'conteos físicos',
+            'purchase_quotes' => 'cotizaciones de compra',
+            'purchase_orders' => 'órdenes de compra',
+            'purchase_receipts' => 'recepciones de compra',
+            'sales_orders' => 'pedidos o ventas',
+            'sales_quotes' => 'cotizaciones de venta',
+            'sales_notes' => 'notas de venta',
+        ];
+
+        $schema = Schema::connection('tenant');
+        $connection = DB::connection('tenant');
+
+        foreach ($tables as $table => $label) {
+            if ($schema->hasTable($table) && $connection->table($table)->where('warehouse_id', $warehouse->id)->exists()) {
+                return $label;
+            }
+        }
+
+        return null;
     }
 }

@@ -145,6 +145,24 @@ class PurchaseQuoteService
                 ]);
             }
 
+            if ($lockedQuote->valid_until !== null && $lockedQuote->valid_until->lt(now()->startOfDay())) {
+                throw ValidationException::withMessages([
+                    'status' => "La cotización {$lockedQuote->quote_number} se encuentra vencida (válida hasta {$lockedQuote->valid_until->toDateString()}).",
+                ]);
+            }
+
+            if (! $lockedQuote->supplier->is_active) {
+                throw ValidationException::withMessages([
+                    'supplier_id' => 'El proveedor de esta cotización se encuentra inactivo.',
+                ]);
+            }
+
+            if (! $lockedQuote->warehouse->is_active) {
+                throw ValidationException::withMessages([
+                    'warehouse_id' => 'El almacén destino de esta cotización se encuentra inactivo.',
+                ]);
+            }
+
             $itemsData = array_values($lockedQuote->items->map(fn ($item): array => [
                 'product_id' => $item->product_id,
                 'quantity' => (float) $item->quantity,
@@ -167,6 +185,33 @@ class PurchaseQuoteService
             ]);
 
             return $order;
+        });
+    }
+
+    /**
+     * Reject an active purchase quote.
+     *
+     * @throws ValidationException
+     */
+    public function rejectQuote(PurchaseQuote $quote): PurchaseQuote
+    {
+        return DB::connection($quote->getConnectionName())->transaction(function () use ($quote) {
+            /** @var PurchaseQuote $lockedQuote */
+            $lockedQuote = PurchaseQuote::where('id', $quote->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if (! in_array($lockedQuote->status, [PurchaseQuoteStatus::Draft, PurchaseQuoteStatus::Sent, PurchaseQuoteStatus::Accepted], true)) {
+                throw ValidationException::withMessages([
+                    'status' => "La cotización {$lockedQuote->quote_number} no puede rechazarse en su estado actual ({$lockedQuote->status->label()}).",
+                ]);
+            }
+
+            $lockedQuote->update([
+                'status' => PurchaseQuoteStatus::Rejected,
+            ]);
+
+            return $lockedQuote->load(['supplier', 'warehouse', 'items.unitOfMeasure']);
         });
     }
 }

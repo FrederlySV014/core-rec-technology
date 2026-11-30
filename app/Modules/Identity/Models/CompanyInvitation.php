@@ -4,6 +4,7 @@ namespace App\Modules\Identity\Models;
 
 use App\Models\User;
 use App\Modules\Companies\Models\Company;
+use App\Modules\Companies\Models\CompanyLocation;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -15,12 +16,14 @@ use Illuminate\Support\Str;
  * @property string $email
  * @property string $token_hash
  * @property list<int>|null $role_ids
+ * @property int|null $default_location_id
  * @property int|null $invited_by_user_id
  * @property string $status
  * @property CarbonInterface $expires_at
  * @property CarbonInterface|null $accepted_at
  * @property CarbonInterface|null $cancelled_at
  * @property-read Company $company
+ * @property-read CompanyLocation|null $defaultLocation
  * @property-read User|null $invitedBy
  */
 class CompanyInvitation extends Model
@@ -42,6 +45,7 @@ class CompanyInvitation extends Model
         'email',
         'token_hash',
         'role_ids',
+        'default_location_id',
         'invited_by_user_id',
         'status',
         'expires_at',
@@ -58,6 +62,7 @@ class CompanyInvitation extends Model
     {
         return [
             'role_ids' => 'array',
+            'default_location_id' => 'integer',
             'expires_at' => 'datetime',
             'accepted_at' => 'datetime',
             'cancelled_at' => 'datetime',
@@ -72,6 +77,16 @@ class CompanyInvitation extends Model
     public function company(): BelongsTo
     {
         return $this->belongsTo(Company::class);
+    }
+
+    /**
+     * Default operational branch pre-assigned to this invitation.
+     *
+     * @return BelongsTo<CompanyLocation, $this>
+     */
+    public function defaultLocation(): BelongsTo
+    {
+        return $this->belongsTo(CompanyLocation::class, 'default_location_id');
     }
 
     /**

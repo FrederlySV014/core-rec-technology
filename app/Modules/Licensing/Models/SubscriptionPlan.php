@@ -101,6 +101,7 @@ class SubscriptionPlan extends Model
 
         return match ($this->billing_cycle) {
             BillingCycle::Annual => round($price / 12, 2),
+            BillingCycle::OneTime => 0.0,
             default => round($price, 2),
         };
     }

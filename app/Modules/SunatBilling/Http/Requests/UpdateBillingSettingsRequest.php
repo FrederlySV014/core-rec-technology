@@ -14,6 +14,21 @@ class UpdateBillingSettingsRequest extends FormRequest
         return true;
     }
 
+    protected function prepareForValidation(): void
+    {
+        $clean = [];
+        foreach (['issuer_trade_name', 'issuer_address', 'ubigeo', 'sol_user', 'pse_endpoint_url'] as $field) {
+            if ($this->has($field) && is_string($this->input($field))) {
+                $trimmed = trim((string) $this->input($field));
+                $clean[$field] = $trimmed === '' ? null : $trimmed;
+            }
+        }
+
+        if ($clean !== []) {
+            $this->merge($clean);
+        }
+    }
+
     /**
      * @return array<string, mixed>
      */
@@ -26,9 +41,10 @@ class UpdateBillingSettingsRequest extends FormRequest
             'issuer_legal_name' => ['required', 'string', 'max:255'],
             'issuer_trade_name' => ['nullable', 'string', 'max:255'],
             'issuer_address' => ['nullable', 'string', 'max:255'],
-            'ubigeo' => ['nullable', 'string', 'max:10'],
+            'ubigeo' => ['nullable', 'string', 'regex:/^\d{6}$/'],
             'sol_user' => ['nullable', 'string', 'max:100'],
             'sol_password' => ['nullable', 'string', 'max:255'],
+            'certificate_file' => ['nullable', 'file', 'max:512'],
             'certificate_pem' => ['nullable', 'string'],
             'certificate_password' => ['nullable', 'string', 'max:255'],
             'pse_endpoint_url' => ['nullable', 'url', 'max:255'],

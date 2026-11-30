@@ -30,6 +30,8 @@
         <env name="DB_PASSWORD" value="secretpassword"/>
         <env name="DB_CENTRAL_DATABASE" value="core_rec_testing"/>
         <env name="TENANT_DB_ENCRYPTION_KEY" value="base64:uN2zP0b7zL5Hq1y4j8K9x6W2v7N1m0A3b5C8d9E2f4g="/>
+        <env name="TENANT_DB_NAME_PREFIX" value="rec_test_tenant_"/>
+        <env name="TENANT_DB_USER_PREFIX" value="rec_test_"/>
         <env name="DB_URL" value=""/>
         <env name="MAIL_MAILER" value="array"/>
         <env name="QUEUE_CONNECTION" value="sync"/>

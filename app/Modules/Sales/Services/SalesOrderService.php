@@ -15,6 +15,8 @@ use App\Modules\Sales\Models\Customer;
 use App\Modules\Sales\Models\SalesOrder;
 use App\Modules\Sales\Models\SalesOrderItem;
 use App\Modules\Sales\Models\SalesQuote;
+use App\Modules\SunatBilling\Enums\ElectronicDocumentStatus;
+use App\Modules\SunatBilling\Models\ElectronicDocument;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -43,7 +45,8 @@ class SalesOrderService
         DiscountType $discountType = DiscountType::None,
         float $discountValue = 0.0,
         SalesOrderStatus $initialStatus = SalesOrderStatus::Completed,
-        ?SalesQuote $sourceQuote = null
+        ?SalesQuote $sourceQuote = null,
+        ?string $defaultCurrency = null
     ): SalesOrder {
         if (! in_array($initialStatus, [SalesOrderStatus::Draft, SalesOrderStatus::Confirmed, SalesOrderStatus::Completed], true)) {
             throw ValidationException::withMessages([
@@ -62,7 +65,8 @@ class SalesOrderService
             $discountType,
             $discountValue,
             $initialStatus,
-            $sourceQuote
+            $sourceQuote,
+            $defaultCurrency
         ) {
             $calculated = $this->calculationService->calculate(
                 itemsData: $itemsData,
@@ -83,7 +87,7 @@ class SalesOrderService
                 'customer_id' => $customer?->id,
                 'warehouse_id' => $warehouse->id,
                 'price_list_id' => $priceList?->id,
-                'currency_code' => $priceList ? $priceList->currency_code : 'PEN',
+                'currency_code' => $priceList !== null ? $priceList->currency_code : ($defaultCurrency ?? 'PEN'),
                 'discount_type' => $calculated['discount_type'],
                 'discount_value' => $calculated['discount_value'],
                 'discount_amount' => $calculated['discount_amount'],
@@ -217,9 +221,28 @@ class SalesOrderService
                 ]);
             }
 
+            $hasActiveDocument = ElectronicDocument::query()
+                ->where('sales_order_id', $locked->id)
+                ->whereNotIn('status', [
+                    ElectronicDocumentStatus::Rejected->value,
+                    ElectronicDocumentStatus::Voided->value,
+                ])
+                ->lockForUpdate()
+                ->exists();
+
+            if ($hasActiveDocument) {
+                throw ValidationException::withMessages([
+                    'status' => 'No se puede anular una venta con comprobante electrónico vigente. Emita primero una nota de crédito o comunicación de baja en Facturación.',
+                ]);
+            }
+
             if ($locked->stock_deducted) {
                 foreach ($locked->items as $item) {
                     /** @var SalesOrderItem $item */
+                    if ($item->product->item_type !== null && ! $item->product->item_type->isPhysical()) {
+                        continue;
+                    }
+
                     $this->inventoryService->recordMovement(
                         product: $item->product,
                         warehouse: $locked->warehouse,
@@ -247,12 +270,16 @@ class SalesOrderService
     }
 
     /**
-     * Record atomic Kardex deduction for all items in a sales order.
+     * Record atomic Kardex deduction for all physical items in a sales order.
      */
     protected function deductOrderStock(SalesOrder $order, ?User $actor): void
     {
         foreach ($order->items as $item) {
             /** @var SalesOrderItem $item */
+            if ($item->product->item_type !== null && ! $item->product->item_type->isPhysical()) {
+                continue;
+            }
+
             $this->inventoryService->recordMovement(
                 product: $item->product,
                 warehouse: $order->warehouse,

@@ -1,19 +1,29 @@
-import { Head, Link, router, setLayoutProps } from '@inertiajs/react';
+import { Head, router, setLayoutProps } from '@inertiajs/react';
 import {
     Activity,
-    Building2,
+    ChevronLeft,
+    ChevronRight,
     Database,
-    Eye,
-    FileCode2,
-    Globe,
+    FileSpreadsheet,
+    LockKeyhole,
     ScrollText,
     Search,
     Shield,
-    User as UserIcon,
+    ShieldAlert,
+    X,
 } from 'lucide-react';
 import { type FormEventHandler, useState } from 'react';
-import PlatformStaffController from '@/actions/App/Http/Controllers/Platform/PlatformStaffController';
-import { Badge } from '@/components/ui/badge';
+import {
+    exportMethod,
+    index,
+} from '@/actions/App/Http/Controllers/Platform/PlatformAuditController';
+import { AuditDetailDialog } from '@/components/platform/audit/audit-detail-dialog';
+import { AuditLogRow } from '@/components/platform/audit/audit-log-row';
+import {
+    type AuditLogEntry,
+    type PlatformAuditPageProps,
+    SELECT_CLASS,
+} from '@/components/platform/audit/types';
 import { Button } from '@/components/ui/button';
 import {
     Card,
@@ -22,175 +32,124 @@ import {
     CardHeader,
     CardTitle,
 } from '@/components/ui/card';
-import {
-    Dialog,
-    DialogContent,
-    DialogDescription,
-    DialogFooter,
-    DialogHeader,
-    DialogTitle,
-} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-
-interface AuditLogEntry {
-    id: number;
-    action: string;
-    user: {
-        id: number;
-        name: string;
-        email: string;
-    } | null;
-    company: {
-        id: number;
-        legal_name: string;
-        slug: string;
-    } | null;
-    auditable_type: string;
-    auditable_id: string;
-    ip_address: string | null;
-    user_agent?: string | null;
-    old_values: Record<string, unknown> | null;
-    new_values: Record<string, unknown> | null;
-    created_at: string | null;
-}
-
-interface PaginationLink {
-    url: string | null;
-    label: string;
-    active: boolean;
-}
-
-interface PaginatedAuditLogs {
-    data: AuditLogEntry[];
-    current_page: number;
-    last_page: number;
-    total: number;
-    from: number | null;
-    to: number | null;
-    links: PaginationLink[];
-}
-
-interface CompanyOption {
-    id: number;
-    legal_name: string;
-    slug: string;
-}
-
-interface Props {
-    logs: PaginatedAuditLogs;
-    companies?: CompanyOption[];
-    stats?: {
-        total_events: number;
-        platform_events: number;
-        tenant_events: number;
-        company_events: number;
-    };
-    filters?: {
-        search: string;
-        category: string;
-        company_id: string;
-    };
-}
-
-function formatDateTime(iso: string | null): string {
-    if (!iso) {
-        return '—';
-    }
-
-    return new Date(iso).toLocaleString('es-PE', {
-        year: 'numeric',
-        month: 'short',
-        day: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-    });
-}
-
-function shortModelName(fqcn: string): string {
-    const parts = fqcn.split('\\');
-
-    return parts[parts.length - 1] || fqcn;
-}
 
 export default function PlatformAuditIndex({
     logs,
     companies = [],
+    actors = [],
     stats,
     filters,
-}: Props) {
+}: PlatformAuditPageProps) {
     setLayoutProps({
         breadcrumbs: [
             { title: 'Core Administrativo', href: '/platform/companies' },
             {
                 title: 'Bitácora de Auditoría Central',
-                href: PlatformStaffController.audit.url(),
+                href: index.url(),
             },
         ],
     });
 
     const [search, setSearch] = useState(filters?.search || '');
     const [category, setCategory] = useState(filters?.category || 'all');
+    const [severity, setSeverity] = useState(filters?.severity || 'all');
     const [companyId, setCompanyId] = useState(filters?.company_id || 'all');
+    const [userId, setUserId] = useState(filters?.user_id || 'all');
+    const [dateFrom, setDateFrom] = useState(filters?.date_from || '');
+    const [dateTo, setDateTo] = useState(filters?.date_to || '');
     const [selectedLog, setSelectedLog] = useState<AuditLogEntry | null>(null);
 
-    const applyFilters: FormEventHandler = (e) => {
-        e.preventDefault();
+    const buildQuery = (overrides?: {
+        search?: string;
+        category?: string;
+        severity?: string;
+        company_id?: string;
+        user_id?: string;
+        date_from?: string;
+        date_to?: string;
+        page?: number;
+    }): Record<string, string | number> => {
+        const nextSearch = overrides?.search ?? search;
+        const nextCategory = overrides?.category ?? category;
+        const nextSeverity = overrides?.severity ?? severity;
+        const nextCompanyId = overrides?.company_id ?? companyId;
+        const nextUserId = overrides?.user_id ?? userId;
+        const nextDateFrom = overrides?.date_from ?? dateFrom;
+        const nextDateTo = overrides?.date_to ?? dateTo;
+
+        const query: Record<string, string | number> = {};
+        if (nextSearch.trim()) query.search = nextSearch.trim();
+        if (nextCategory !== 'all') query.category = nextCategory;
+        if (nextSeverity !== 'all') query.severity = nextSeverity;
+        if (nextCompanyId !== 'all') query.company_id = nextCompanyId;
+        if (nextUserId !== 'all') query.user_id = nextUserId;
+        if (nextDateFrom) query.date_from = nextDateFrom;
+        if (nextDateTo) query.date_to = nextDateTo;
+        if (overrides?.page && overrides.page > 1) query.page = overrides.page;
+
+        return query;
+    };
+
+    const applyFilters = (overrides?: {
+        search?: string;
+        category?: string;
+        severity?: string;
+        company_id?: string;
+        user_id?: string;
+        date_from?: string;
+        date_to?: string;
+        page?: number;
+    }) => {
+        if (overrides?.search !== undefined) setSearch(overrides.search);
+        if (overrides?.category !== undefined) setCategory(overrides.category);
+        if (overrides?.severity !== undefined) setSeverity(overrides.severity);
+        if (overrides?.company_id !== undefined) {
+            setCompanyId(overrides.company_id);
+        }
+        if (overrides?.user_id !== undefined) setUserId(overrides.user_id);
+        if (overrides?.date_from !== undefined)
+            setDateFrom(overrides.date_from);
+        if (overrides?.date_to !== undefined) setDateTo(overrides.date_to);
+
         router.get(
-            PlatformStaffController.audit.url({
-                query: {
-                    search: search || undefined,
-                    category: category !== 'all' ? category : undefined,
-                    company_id: companyId !== 'all' ? companyId : undefined,
-                },
-            }),
+            index.url({ query: buildQuery(overrides) }),
             {},
             { preserveState: true, preserveScroll: true },
         );
+    };
+
+    const handleFormSubmit: FormEventHandler = (e) => {
+        e.preventDefault();
+        applyFilters({ page: 1 });
     };
 
     const clearFilters = () => {
         setSearch('');
         setCategory('all');
+        setSeverity('all');
         setCompanyId('all');
+        setUserId('all');
+        setDateFrom('');
+        setDateTo('');
         router.get(
-            PlatformStaffController.audit.url(),
+            index.url(),
             {},
             { preserveState: true, preserveScroll: true },
         );
     };
 
-    const renderActionCategoryBadge = (action: string) => {
-        if (action.startsWith('platform.')) {
-            return (
-                <Badge className="bg-primary text-primary-foreground">
-                    Core Administrativo
-                </Badge>
-            );
-        }
-        if (action.startsWith('tenant.')) {
-            return (
-                <Badge
-                    variant="secondary"
-                    className="border-blue-500/40 bg-blue-500/15 text-blue-700 dark:text-blue-300"
-                >
-                    Infraestructura Tenant
-                </Badge>
-            );
-        }
-        if (action.startsWith('company.')) {
-            return (
-                <Badge
-                    variant="secondary"
-                    className="border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                >
-                    Gobierno Empresa
-                </Badge>
-            );
-        }
+    const hasActiveFilters = Boolean(
+        filters?.search ||
+        (filters?.category && filters.category !== 'all') ||
+        (filters?.severity && filters.severity !== 'all') ||
+        (filters?.company_id && filters.company_id !== 'all') ||
+        (filters?.user_id && filters.user_id !== 'all') ||
+        filters?.date_from ||
+        filters?.date_to,
+    );
 
-        return <Badge variant="outline">Autenticación / Sistema</Badge>;
-    };
+    const exportHref = exportMethod.url({ query: buildQuery() });
 
     return (
         <>
@@ -204,28 +163,35 @@ export default function PlatformAuditIndex({
                             Bitácora de Auditoría Central
                         </h1>
                         <p className="text-sm text-muted-foreground">
-                            Trazabilidad inmutable de eventos del Core
-                            Administrativo, aprovisionamiento PostgreSQL,
-                            licencias, membresías y seguridad.
+                            Trazabilidad append-only inmutable en PostgreSQL con
+                            redacción automática de secretos y exportación
+                            forense.
                         </p>
                     </div>
+
+                    <Button variant="outline" className="gap-2" asChild>
+                        <a href={exportHref}>
+                            <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
+                            Exportar CSV Forense
+                        </a>
+                    </Button>
                 </div>
 
                 {/* KPI Summary Cards */}
                 {stats && (
-                    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
                         <Card>
                             <CardHeader className="pb-2">
                                 <CardDescription className="flex items-center gap-1.5">
                                     <ScrollText className="h-3.5 w-3.5" />
-                                    Total Eventos Auditados
+                                    Total Eventos
                                 </CardDescription>
                                 <CardTitle className="text-2xl">
                                     {stats.total_events}
                                 </CardTitle>
                             </CardHeader>
                             <CardContent className="text-xs text-muted-foreground">
-                                Registros en central_audit_logs
+                                Bitácora append-only protegida
                             </CardContent>
                         </Card>
 
@@ -233,14 +199,14 @@ export default function PlatformAuditIndex({
                             <CardHeader className="pb-2">
                                 <CardDescription className="flex items-center gap-1.5">
                                     <Shield className="h-3.5 w-3.5 text-primary" />
-                                    Gobierno Core Administrativo
+                                    Core Administrativo
                                 </CardDescription>
                                 <CardTitle className="text-2xl text-primary">
                                     {stats.platform_events}
                                 </CardTitle>
                             </CardHeader>
                             <CardContent className="text-xs text-muted-foreground">
-                                Empresas, licencias, módulos y operadores
+                                Empresas, licencias, facturación y staff
                             </CardContent>
                         </Card>
 
@@ -248,14 +214,14 @@ export default function PlatformAuditIndex({
                             <CardHeader className="pb-2">
                                 <CardDescription className="flex items-center gap-1.5">
                                     <Database className="h-3.5 w-3.5 text-blue-600" />
-                                    Infraestructura y Bases
+                                    Infraestructura
                                 </CardDescription>
                                 <CardTitle className="text-2xl text-blue-600">
                                     {stats.tenant_events}
                                 </CardTitle>
                             </CardHeader>
                             <CardContent className="text-xs text-muted-foreground">
-                                Aprovisionamiento, reintentos y migraciones
+                                Aprovisionamiento y migraciones
                             </CardContent>
                         </Card>
 
@@ -263,14 +229,43 @@ export default function PlatformAuditIndex({
                             <CardHeader className="pb-2">
                                 <CardDescription className="flex items-center gap-1.5">
                                     <Activity className="h-3.5 w-3.5 text-emerald-600" />
-                                    Seguridad de Empresas
+                                    Gobierno Empresas
                                 </CardDescription>
                                 <CardTitle className="text-2xl text-emerald-600">
                                     {stats.company_events}
                                 </CardTitle>
                             </CardHeader>
                             <CardContent className="text-xs text-muted-foreground">
-                                Miembros, roles y transferencia de titularidad
+                                Miembros, roles y titularidad
+                            </CardContent>
+                        </Card>
+
+                        <Card
+                            className={
+                                stats.security_alerts_24h > 0
+                                    ? 'border-destructive/40 bg-destructive/5'
+                                    : undefined
+                            }
+                        >
+                            <CardHeader className="pb-2">
+                                <CardDescription className="flex items-center gap-1.5">
+                                    {stats.security_alerts_24h > 0 ? (
+                                        <ShieldAlert className="h-3.5 w-3.5 text-destructive" />
+                                    ) : (
+                                        <LockKeyhole className="h-3.5 w-3.5 text-amber-600" />
+                                    )}
+                                    Auth y Alertas 24h
+                                </CardDescription>
+                                <CardTitle className="flex items-baseline gap-2 text-2xl">
+                                    <span>{stats.auth_events}</span>
+                                    <span className="text-xs font-medium text-destructive">
+                                        ({stats.security_alerts_24h} críticas
+                                        24h)
+                                    </span>
+                                </CardTitle>
+                            </CardHeader>
+                            <CardContent className="text-xs text-muted-foreground">
+                                Accesos, fallos 2FA y bloqueos
                             </CardContent>
                         </Card>
                     </div>
@@ -280,15 +275,15 @@ export default function PlatformAuditIndex({
                 <Card>
                     <CardContent className="pt-6">
                         <form
-                            onSubmit={applyFilters}
+                            onSubmit={handleFormSubmit}
                             className="grid gap-3 md:grid-cols-12"
                         >
-                            <div className="relative md:col-span-5">
+                            <div className="relative md:col-span-4">
                                 <Search className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-muted-foreground" />
                                 <Input
                                     value={search}
                                     onChange={(e) => setSearch(e.target.value)}
-                                    placeholder="Buscar por acción, actor, empresa, entidad o IP..."
+                                    placeholder="Buscar acción, actor, empresa, entidad o IP..."
                                     className="pl-9"
                                 />
                             </div>
@@ -296,10 +291,15 @@ export default function PlatformAuditIndex({
                             <div className="md:col-span-2">
                                 <select
                                     value={category}
-                                    onChange={(e) =>
-                                        setCategory(e.target.value)
-                                    }
-                                    className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs"
+                                    onChange={(e) => {
+                                        const val = e.target.value;
+                                        setCategory(val);
+                                        applyFilters({
+                                            category: val,
+                                            page: 1,
+                                        });
+                                    }}
+                                    className={SELECT_CLASS}
                                 >
                                     <option value="all">
                                         Categoría: Todas
@@ -319,15 +319,45 @@ export default function PlatformAuditIndex({
                                 </select>
                             </div>
 
-                            <div className="md:col-span-3">
+                            <div className="md:col-span-2">
+                                <select
+                                    value={severity}
+                                    onChange={(e) => {
+                                        const val = e.target.value;
+                                        setSeverity(val);
+                                        applyFilters({
+                                            severity: val,
+                                            page: 1,
+                                        });
+                                    }}
+                                    className={SELECT_CLASS}
+                                >
+                                    <option value="all">
+                                        Severidad: Todas
+                                    </option>
+                                    <option value="critical">Crítico</option>
+                                    <option value="warning">Advertencia</option>
+                                    <option value="info">Informativo</option>
+                                </select>
+                            </div>
+
+                            <div className="md:col-span-2">
                                 <select
                                     value={companyId}
-                                    onChange={(e) =>
-                                        setCompanyId(e.target.value)
-                                    }
-                                    className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs"
+                                    onChange={(e) => {
+                                        const val = e.target.value;
+                                        setCompanyId(val);
+                                        applyFilters({
+                                            company_id: val,
+                                            page: 1,
+                                        });
+                                    }}
+                                    className={SELECT_CLASS}
                                 >
                                     <option value="all">Empresa: Todas</option>
+                                    <option value="global">
+                                        Ámbito Global Plataforma
+                                    </option>
                                     {companies.map((c) => (
                                         <option key={c.id} value={String(c.id)}>
                                             {c.legal_name} ({c.slug})
@@ -336,24 +366,60 @@ export default function PlatformAuditIndex({
                                 </select>
                             </div>
 
-                            <div className="flex items-center gap-2 md:col-span-2">
-                                <Button
-                                    type="submit"
-                                    variant="secondary"
-                                    className="flex-1"
+                            <div className="md:col-span-2">
+                                <select
+                                    value={userId}
+                                    onChange={(e) => {
+                                        const val = e.target.value;
+                                        setUserId(val);
+                                        applyFilters({ user_id: val, page: 1 });
+                                    }}
+                                    className={SELECT_CLASS}
                                 >
-                                    Filtrar
+                                    <option value="all">Actor: Todos</option>
+                                    <option value="system">
+                                        Sistema / CLI
+                                    </option>
+                                    {actors.map((a) => (
+                                        <option key={a.id} value={String(a.id)}>
+                                            {a.name} ({a.email})
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
+
+                            <div className="md:col-span-3">
+                                <Input
+                                    type="date"
+                                    value={dateFrom}
+                                    onChange={(e) =>
+                                        setDateFrom(e.target.value)
+                                    }
+                                    aria-label="Fecha desde"
+                                />
+                            </div>
+
+                            <div className="md:col-span-3">
+                                <Input
+                                    type="date"
+                                    value={dateTo}
+                                    onChange={(e) => setDateTo(e.target.value)}
+                                    aria-label="Fecha hasta"
+                                />
+                            </div>
+
+                            <div className="flex items-center gap-2 md:col-span-6 md:justify-end">
+                                <Button type="submit" variant="secondary">
+                                    Aplicar Filtros
                                 </Button>
-                                {(filters?.search ||
-                                    (filters?.category &&
-                                        filters.category !== 'all') ||
-                                    (filters?.company_id &&
-                                        filters.company_id !== 'all')) && (
+                                {hasActiveFilters && (
                                     <Button
                                         type="button"
                                         variant="ghost"
+                                        className="gap-1"
                                         onClick={clearFilters}
                                     >
+                                        <X className="h-3.5 w-3.5" />
                                         Limpiar
                                     </Button>
                                 )}
@@ -362,7 +428,7 @@ export default function PlatformAuditIndex({
                     </CardContent>
                 </Card>
 
-                {/* Audit Log Table / Cards */}
+                {/* Audit Log List */}
                 <Card>
                     <CardHeader className="pb-3">
                         <CardTitle className="text-base">
@@ -385,115 +451,64 @@ export default function PlatformAuditIndex({
                         ) : (
                             <div className="divide-y rounded-lg border">
                                 {logs.data.map((log) => (
-                                    <div
+                                    <AuditLogRow
                                         key={log.id}
-                                        className="flex flex-col justify-between gap-4 p-4 transition-colors hover:bg-muted/30 md:flex-row md:items-center"
-                                    >
-                                        <div className="space-y-1.5">
-                                            <div className="flex flex-wrap items-center gap-2">
-                                                <code className="rounded bg-muted px-2 py-0.5 text-xs font-bold">
-                                                    {log.action}
-                                                </code>
-                                                {renderActionCategoryBadge(
-                                                    log.action,
-                                                )}
-                                                <span className="text-xs text-muted-foreground">
-                                                    {shortModelName(
-                                                        log.auditable_type,
-                                                    )}{' '}
-                                                    #{log.auditable_id}
-                                                </span>
-                                            </div>
-
-                                            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                                                <span className="flex items-center gap-1">
-                                                    <UserIcon className="h-3.5 w-3.5" />
-                                                    {log.user ? (
-                                                        <span>
-                                                            <strong className="text-foreground">
-                                                                {log.user.name}
-                                                            </strong>{' '}
-                                                            ({log.user.email})
-                                                        </span>
-                                                    ) : (
-                                                        <span>
-                                                            Sistema / Consola
-                                                        </span>
-                                                    )}
-                                                </span>
-
-                                                {log.company && (
-                                                    <span className="flex items-center gap-1">
-                                                        <Building2 className="h-3.5 w-3.5 text-primary" />
-                                                        <span className="font-medium text-foreground">
-                                                            {
-                                                                log.company
-                                                                    .legal_name
-                                                            }
-                                                        </span>{' '}
-                                                        ({log.company.slug})
-                                                    </span>
-                                                )}
-
-                                                {log.ip_address && (
-                                                    <span className="flex items-center gap-1">
-                                                        <Globe className="h-3.5 w-3.5" />
-                                                        {log.ip_address}
-                                                    </span>
-                                                )}
-                                            </div>
-                                        </div>
-
-                                        <div className="flex items-center justify-between gap-3 md:justify-end">
-                                            <span className="text-xs text-muted-foreground">
-                                                {formatDateTime(log.created_at)}
-                                            </span>
-                                            <Button
-                                                variant="outline"
-                                                size="sm"
-                                                onClick={() =>
-                                                    setSelectedLog(log)
-                                                }
-                                            >
-                                                <Eye className="mr-1.5 h-3.5 w-3.5" />
-                                                Inspeccionar
-                                            </Button>
-                                        </div>
-                                    </div>
+                                        log={log}
+                                        onInspect={setSelectedLog}
+                                        onFilterIp={(ip) =>
+                                            applyFilters({
+                                                search: ip,
+                                                page: 1,
+                                            })
+                                        }
+                                        onFilterActor={(actorId) =>
+                                            applyFilters({
+                                                user_id: actorId,
+                                                page: 1,
+                                            })
+                                        }
+                                    />
                                 ))}
                             </div>
                         )}
 
-                        {/* Pagination */}
                         {logs.last_page > 1 && (
-                            <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-                                <span className="text-xs text-muted-foreground">
+                            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t pt-4 text-xs text-muted-foreground">
+                                <span>
                                     Página {logs.current_page} de{' '}
                                     {logs.last_page}
                                 </span>
-                                <div className="flex flex-wrap items-center gap-1">
-                                    {logs.links.map((link, idx) =>
-                                        link.url ? (
-                                            <Button
-                                                key={idx}
-                                                variant={
-                                                    link.active
-                                                        ? 'default'
-                                                        : 'outline'
-                                                }
-                                                size="sm"
-                                                asChild
-                                            >
-                                                <Link
-                                                    href={link.url}
-                                                    preserveScroll
-                                                    dangerouslySetInnerHTML={{
-                                                        __html: link.label,
-                                                    }}
-                                                />
-                                            </Button>
-                                        ) : null,
-                                    )}
+                                <div className="flex items-center gap-2">
+                                    <Button
+                                        type="button"
+                                        variant="outline"
+                                        size="sm"
+                                        disabled={logs.current_page <= 1}
+                                        onClick={() =>
+                                            applyFilters({
+                                                page: logs.current_page - 1,
+                                            })
+                                        }
+                                    >
+                                        <ChevronLeft className="mr-1 h-4 w-4" />
+                                        Anterior
+                                    </Button>
+                                    <Button
+                                        type="button"
+                                        variant="outline"
+                                        size="sm"
+                                        disabled={
+                                            logs.current_page >= logs.last_page
+                                        }
+                                        onClick={() =>
+                                            applyFilters({
+                                                page: logs.current_page + 1,
+                                            })
+                                        }
+                                    >
+                                        Siguiente
+                                        <ChevronRight className="ml-1 h-4 w-4" />
+                                    </Button>
                                 </div>
                             </div>
                         )}
@@ -501,117 +516,15 @@ export default function PlatformAuditIndex({
                 </Card>
             </div>
 
-            {/* PAYLOAD INSPECTION DIALOG */}
-            <Dialog
-                open={selectedLog !== null}
-                onOpenChange={(open) => !open && setSelectedLog(null)}
-            >
-                <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
-                    <DialogHeader>
-                        <DialogTitle className="flex items-center gap-2">
-                            <FileCode2 className="h-5 w-5 text-primary" />
-                            <span>
-                                Detalle de Evento #{selectedLog?.id}:{' '}
-                                <code>{selectedLog?.action}</code>
-                            </span>
-                        </DialogTitle>
-                        <DialogDescription>
-                            Registro forense almacenado en central_audit_logs el{' '}
-                            {formatDateTime(selectedLog?.created_at ?? null)}
-                        </DialogDescription>
-                    </DialogHeader>
-
-                    {selectedLog && (
-                        <div className="space-y-4 text-xs">
-                            <div className="grid gap-3 rounded-lg border bg-muted/30 p-3.5 sm:grid-cols-2">
-                                <div>
-                                    <span className="font-medium text-muted-foreground">
-                                        Actor Ejecutor:
-                                    </span>
-                                    <div className="mt-0.5 font-semibold text-foreground">
-                                        {selectedLog.user
-                                            ? `${selectedLog.user.name} (${selectedLog.user.email})`
-                                            : 'Proceso de Sistema / CLI'}
-                                    </div>
-                                </div>
-
-                                <div>
-                                    <span className="font-medium text-muted-foreground">
-                                        Empresa Asociada:
-                                    </span>
-                                    <div className="mt-0.5 font-semibold text-foreground">
-                                        {selectedLog.company
-                                            ? `${selectedLog.company.legal_name} (${selectedLog.company.slug})`
-                                            : 'Ámbito Global Plataforma'}
-                                    </div>
-                                </div>
-
-                                <div>
-                                    <span className="font-medium text-muted-foreground">
-                                        Entidad Afectada:
-                                    </span>
-                                    <div className="mt-0.5 font-mono text-foreground">
-                                        {selectedLog.auditable_type} #
-                                        {selectedLog.auditable_id}
-                                    </div>
-                                </div>
-
-                                <div>
-                                    <span className="font-medium text-muted-foreground">
-                                        Dirección IP:
-                                    </span>
-                                    <div className="mt-0.5 font-mono text-foreground">
-                                        {selectedLog.ip_address ||
-                                            'No registrada'}
-                                    </div>
-                                </div>
-                            </div>
-
-                            <div className="grid gap-4 sm:grid-cols-2">
-                                <div className="space-y-1.5">
-                                    <div className="font-semibold text-muted-foreground">
-                                        Valores Anteriores (old_values)
-                                    </div>
-                                    <pre className="max-h-64 overflow-auto rounded-lg border bg-muted/50 p-3 font-mono text-[11px]">
-                                        {selectedLog.old_values
-                                            ? JSON.stringify(
-                                                  selectedLog.old_values,
-                                                  null,
-                                                  2,
-                                              )
-                                            : 'null'}
-                                    </pre>
-                                </div>
-
-                                <div className="space-y-1.5">
-                                    <div className="font-semibold text-muted-foreground">
-                                        Valores Nuevos (new_values)
-                                    </div>
-                                    <pre className="max-h-64 overflow-auto rounded-lg border bg-muted/50 p-3 font-mono text-[11px]">
-                                        {selectedLog.new_values
-                                            ? JSON.stringify(
-                                                  selectedLog.new_values,
-                                                  null,
-                                                  2,
-                                              )
-                                            : 'null'}
-                                    </pre>
-                                </div>
-                            </div>
-                        </div>
-                    )}
-
-                    <DialogFooter>
-                        <Button
-                            type="button"
-                            variant="outline"
-                            onClick={() => setSelectedLog(null)}
-                        >
-                            Cerrar
-                        </Button>
-                    </DialogFooter>
-                </DialogContent>
-            </Dialog>
+            {selectedLog && (
+                <AuditDetailDialog
+                    log={selectedLog}
+                    onClose={() => setSelectedLog(null)}
+                    onPivotFilter={(patch) =>
+                        applyFilters({ ...patch, page: 1 })
+                    }
+                />
+            )}
         </>
     );
 }

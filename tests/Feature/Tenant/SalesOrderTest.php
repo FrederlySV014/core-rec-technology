@@ -25,9 +25,13 @@ use App\Modules\Provisioning\Enums\ProvisioningStatus;
 use App\Modules\Provisioning\Services\TenantProvisioningService;
 use App\Modules\Sales\Enums\DocumentType;
 use App\Modules\Sales\Enums\PaymentMethod;
+use App\Modules\Sales\Enums\SalesNoteStatus;
 use App\Modules\Sales\Enums\SalesOrderStatus;
+use App\Modules\Sales\Enums\SalesQuoteStatus;
 use App\Modules\Sales\Models\Customer;
+use App\Modules\Sales\Models\SalesNote;
 use App\Modules\Sales\Models\SalesOrder;
+use App\Modules\Sales\Models\SalesQuote;
 use App\Modules\Tenancy\Services\TenantConnectionManager;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Str;
@@ -501,5 +505,153 @@ describe('Commercial Customers and Counter Sales Orders POS (Phase 18)', functio
             ]);
 
         $unauthCust->assertForbidden();
+    });
+
+    it('rejects duplicate customer documents cleanly and normalizes blank document numbers to null', function () use (&$cleanupCompanies) {
+        $env = createSalesTestCompany('cust-dup', $cleanupCompanies, [
+            'customers_view',
+            'customers_manage',
+        ]);
+        $company = $env['company'];
+        $user = createSalesUser($company, $env['role']);
+
+        // 1. Create two customers with blank/whitespace document_number -> normalized to null without DB unique error
+        $c1 = $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$company->slug}/customers", [
+                'document_type' => 'dni',
+                'document_number' => '   ',
+                'name' => 'Cliente Mostrador Uno',
+            ])->assertCreated();
+
+        $c2 = $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$company->slug}/customers", [
+                'document_type' => 'dni',
+                'document_number' => '',
+                'name' => 'Cliente Mostrador Dos',
+            ])->assertCreated();
+
+        expect($c1->json('customer.document_number'))->toBeNull()
+            ->and($c2->json('customer.document_number'))->toBeNull();
+
+        // 2. Register customer with RUC 20123456789
+        $c3 = $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$company->slug}/customers", [
+                'document_type' => 'ruc',
+                'document_number' => '20123456789',
+                'name' => 'Empresa Alpha SAC',
+            ])->assertCreated();
+
+        // 3. Duplicate (ruc, 20123456789) on store MUST return 422 (never HTTP 500)
+        $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$company->slug}/customers", [
+                'document_type' => 'ruc',
+                'document_number' => '20123456789',
+                'name' => 'Empresa Duplicada SAC',
+            ])->assertStatus(422)
+            ->assertJsonValidationErrors(['document_number']);
+
+        // 4. Duplicate on update to another customer MUST return 422
+        $c1Id = $c1->json('customer.id');
+        $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->putJson("/app/{$company->slug}/customers/{$c1Id}", [
+                'document_type' => 'ruc',
+                'document_number' => '20123456789',
+                'name' => 'Intento Colisión Update',
+            ])->assertStatus(422)
+            ->assertJsonValidationErrors(['document_number']);
+
+        // 5. Updating same customer keeping its own RUC succeeds
+        $c3Id = $c3->json('customer.id');
+        $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->putJson("/app/{$company->slug}/customers/{$c3Id}", [
+                'document_type' => 'ruc',
+                'document_number' => '20123456789',
+                'name' => 'Empresa Alpha Renovada SAC',
+            ])->assertOk();
+    });
+
+    it('blocks deleting customers with quotes or sales notes and serves 360 customer profile', function () use (&$cleanupCompanies) {
+        $env = createSalesTestCompany('cust-360', $cleanupCompanies, [
+            'customers_view',
+            'customers_manage',
+        ]);
+        $company = $env['company'];
+        $user = createSalesUser($company, $env['role']);
+
+        $env['manager']->connect($company);
+        $warehouse = Warehouse::create(['name' => 'Central', 'code' => 'ALM-01', 'is_default' => true, 'is_active' => true]);
+        $custQuote = Customer::create(['document_type' => DocumentType::Dni, 'document_number' => '40112233', 'name' => 'Cliente Con Cotización', 'is_active' => true]);
+        $custNote = Customer::create(['document_type' => DocumentType::Dni, 'document_number' => '40223344', 'name' => 'Cliente Con Nota', 'is_active' => true]);
+        $custClean = Customer::create(['document_type' => DocumentType::Dni, 'document_number' => '40334455', 'name' => 'Cliente Limpio', 'is_active' => true]);
+
+        SalesQuote::create([
+            'quote_number' => 'COT-000001',
+            'customer_id' => $custQuote->id,
+            'warehouse_id' => $warehouse->id,
+            'currency_code' => 'PEN',
+            'subtotal' => 100.00,
+            'tax_amount' => 18.00,
+            'total_amount' => 118.00,
+            'status' => SalesQuoteStatus::Sent,
+        ]);
+
+        SalesNote::create([
+            'note_number' => 'NV01-000001',
+            'customer_id' => $custNote->id,
+            'warehouse_id' => $warehouse->id,
+            'currency_code' => 'PEN',
+            'subtotal' => 200.00,
+            'tax_amount' => 36.00,
+            'total_amount' => 236.00,
+            'payment_method' => PaymentMethod::Cash,
+            'status' => SalesNoteStatus::Issued,
+        ]);
+        $env['manager']->disconnect();
+
+        // 1. Delete rejected for customer with quote or sales note (422)
+        $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->deleteJson("/app/{$company->slug}/customers/{$custQuote->id}")
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['customer']);
+
+        $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->deleteJson("/app/{$company->slug}/customers/{$custNote->id}")
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['customer']);
+
+        // 2. Index exposes currency, total_spent, counts and can_delete
+        $indexResp = $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->getJson("/app/{$company->slug}/customers")
+            ->assertOk()
+            ->assertJsonPath('company.currency.code', 'PEN')
+            ->assertJsonPath('stats.with_orders_count', 1);
+
+        $byId = collect($indexResp->json('customers'))->keyBy('id');
+        expect($byId[$custQuote->id]['can_delete'])->toBeFalse()
+            ->and($byId[$custQuote->id]['sales_quotes_count'])->toBe(1)
+            ->and($byId[$custNote->id]['can_delete'])->toBeFalse()
+            ->and((float) $byId[$custNote->id]['total_spent'])->toBe(236.0)
+            ->and($byId[$custClean->id]['can_delete'])->toBeTrue();
+
+        // 3. Show 360 profile returns recent documents
+        $showResp = $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->getJson("/app/{$company->slug}/customers/{$custNote->id}")
+            ->assertOk()
+            ->assertJsonPath('customer.id', $custNote->id)
+            ->assertJsonPath('customer.sales_notes_count', 1)
+            ->assertJsonCount(1, 'recent_notes');
+
+        expect((float) $showResp->json('customer.total_spent'))->toBe(236.0)
+            ->and($showResp->json('recent_notes.0.number'))->toBe('NV01-000001');
     });
 });

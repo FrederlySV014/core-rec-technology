@@ -35,4 +35,16 @@ return [
         ],
     ],
 
+    'billing_webhooks' => [
+        'default_secret' => env('BILLING_WEBHOOK_SECRET'),
+        'tolerance_seconds' => (int) env('BILLING_WEBHOOK_TOLERANCE', 300),
+        'gateways' => [
+            'culqi' => env('CULQI_WEBHOOK_SECRET'),
+            'mercadopago' => env('MERCADOPAGO_WEBHOOK_SECRET'),
+            'niubiz' => env('NIUBIZ_WEBHOOK_SECRET'),
+            'stripe' => env('STRIPE_WEBHOOK_SECRET'),
+            'generic' => env('BILLING_WEBHOOK_SECRET'),
+        ],
+    ],
+
 ];

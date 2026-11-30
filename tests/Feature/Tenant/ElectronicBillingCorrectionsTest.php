@@ -22,6 +22,7 @@ use App\Modules\Licensing\Models\Module;
 use App\Modules\Provisioning\Enums\ProvisioningStatus;
 use App\Modules\Provisioning\Services\TenantProvisioningService;
 use App\Modules\Sales\Models\Customer;
+use App\Modules\SunatBilling\Models\ElectronicDocument;
 use App\Modules\Tenancy\Services\TenantConnectionManager;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Http;
@@ -299,5 +300,106 @@ describe('Electronic Billing Corrections, CDR, Retries & Void (Phase 24)', funct
             ->withSession(['company_2fa_verified_at' => now()->timestamp])
             ->postJson("/app/{$company->slug}/billing/documents/1/void", [])
             ->assertStatus(403);
+    });
+
+    test('generates RC SummaryDocuments void for Boletas, enforces 7-day void deadline, blocks over-crediting NC, skips Service restock, and allows re-issuing voided sales order', function () use (&$cleanupCompanies) {
+        Storage::fake('local');
+
+        $setup = createCorrectionsBillingCompany('rc-rules', $cleanupCompanies);
+        $company = $setup['company'];
+        $user = $setup['user'];
+
+        $manager = app(TenantConnectionManager::class);
+        $manager->connect($company);
+        $unit = UnitOfMeasure::create(['code' => 'ZZ', 'name' => 'Servicio', 'is_active' => true]);
+        $service = Product::create([
+            'sku' => 'SRV-MANT',
+            'name' => 'Mantenimiento Preventivo',
+            'unit_of_measure_id' => $unit->id,
+            'item_type' => ItemType::Service,
+            'is_active' => true,
+        ]);
+        $warehouse = Warehouse::create(['name' => 'Central', 'code' => 'ALM-01', 'is_default' => true, 'is_active' => true]);
+        $rucCustomer = Customer::create(['document_type' => 'ruc', 'document_number' => '20601112223', 'name' => 'Servicios RUC S.A.C.']);
+        $manager->disconnect();
+
+        // 1. Sale of service -> issue Boleta (03) -> void via RC SummaryDocuments
+        $sale = $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$company->slug}/sales", [
+                'warehouse_id' => $warehouse->id,
+                'customer_id' => $rucCustomer->id,
+                'payment_method' => 'cash',
+                'items' => [
+                    ['product_id' => $service->id, 'quantity' => 1, 'unit_price' => 100.00],
+                ],
+            ])->assertCreated();
+
+        $boletaResp = $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$company->slug}/billing/orders/{$sale->json('order.id')}/issue", [
+                'document_type' => '03',
+            ])->assertCreated();
+
+        $boletaId = $boletaResp->json('document.id');
+
+        $voidResp = $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$company->slug}/billing/documents/{$boletaId}/void", [
+                'reason' => 'Boleta no otorgada al cliente',
+            ])->assertOk()
+            ->assertJsonPath('document.status', 'voided');
+
+        expect($voidResp->json('document.sunat_ticket'))->toStartWith('RC-');
+
+        $summaryResp = $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->get("/app/{$company->slug}/billing/documents/{$boletaId}/summary-xml")
+            ->assertOk();
+        expect($summaryResp->getContent())
+            ->toContain('<SummaryDocuments')
+            ->toContain('<cbc:ConditionCode>3</cbc:ConditionCode>');
+
+        // 2. Can re-issue the same SalesOrder now as a Factura (01)
+        $reissuedResp = $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$company->slug}/billing/orders/{$sale->json('order.id')}/issue", [
+                'document_type' => '01',
+            ])->assertCreated();
+
+        $invoiceId = $reissuedResp->json('document.id');
+
+        // 3. Partial Credit Note limit enforcement + Service restock exclusion
+        $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$company->slug}/billing/documents/{$invoiceId}/credit-note", [
+                'reason_code' => '04',
+                'reason_description' => 'Descuento parcial',
+                'amount' => 50.00,
+                'restock' => true,
+            ])->assertCreated();
+
+        $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$company->slug}/billing/documents/{$invoiceId}/credit-note", [
+                'reason_code' => '04',
+                'reason_description' => 'Exceso no permitido',
+                'amount' => 60.00,
+            ])->assertStatus(422)
+            ->assertJsonValidationErrors(['amount']);
+
+        $manager->connect($company);
+        expect(ProductStock::where('product_id', $service->id)->count())->toBe(0);
+
+        // 4. Backdate issued_at past 7 calendar days -> void blocked (422)
+        ElectronicDocument::where('id', $invoiceId)->update(['issued_at' => now()->subDays(9)]);
+        $manager->disconnect();
+
+        $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$company->slug}/billing/documents/{$invoiceId}/void", [
+                'reason' => 'Fuera de plazo',
+            ])->assertStatus(422)
+            ->assertJsonValidationErrors(['status']);
     });
 });

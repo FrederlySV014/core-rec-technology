@@ -8,6 +8,6 @@ La **Fase 24** (Sprint 6) completa el ciclo operativo y de cumplimiento de **Fac
 - **Consulta de Estados (`queryDocumentStatus`):** Consulta el estado actualizado del comprobante ante el proveedor configurado (`sunat_direct` o `pse_ose_rest`) y sincroniza el CDR.
 - **Conservación Documental Aislada:** Descarga autenticada de **XML UBL 2.1** (`GET /billing/documents/{document}/xml`) y **CDR** (`GET /billing/documents/{document}/cdr`) desde almacenamiento particionado `companies/{company_id}/billing/{Y}/{m}/`.
 - **Documentos de Corrección SUNAT:**
-  - **Nota de Crédito Electrónica (`07`):** Series `FC01`/`BC01`, XML `<CreditNote>` con `<cac:DiscrepancyResponse>` y `<cac:BillingReference>`, y reingreso atómico opcional al inventario (`StockMovementType::ReturnIn`, `reference_type = credit_note`) protegido contra doble restitución.
-  - **Nota de Débito Electrónica (`08`):** Series `FD01`/`BD01`, XML `<DebitNote>` con `<cac:RequestedMonetaryTotal>`.
-  - **Comunicación de Baja:** Registro de baja sobre comprobantes aceptados/observados con ticket `RA-YYYYMMDD-XXXXX` y estado `voided`, protegido con el permiso `billing.invoices.cancel`.
+    - **Nota de Crédito Electrónica (`07`):** Series `FC01`/`BC01`, XML `<CreditNote>` con `<cac:DiscrepancyResponse>` y `<cac:BillingReference>`, y reingreso atómico opcional al inventario (`StockMovementType::ReturnIn`, `reference_type = credit_note`) protegido contra doble restitución.
+    - **Nota de Débito Electrónica (`08`):** Series `FD01`/`BD01`, XML `<DebitNote>` con `<cac:RequestedMonetaryTotal>`.
+    - **Comunicación de Baja:** Registro de baja sobre comprobantes aceptados/observados con ticket `RA-YYYYMMDD-XXXXX` y estado `voided`, protegido con el permiso `billing.invoices.cancel`.

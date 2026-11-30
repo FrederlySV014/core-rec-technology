@@ -1,7 +1,10 @@
 <?php
 
 use App\Models\User;
+use App\Modules\Access\Enums\PermissionScope;
+use App\Modules\Access\Models\Permission;
 use App\Modules\Access\Models\PlatformRole;
+use App\Modules\Access\Notifications\PlatformOperatorOnboardingNotification;
 use App\Modules\Access\Services\PlatformAuthorizationService;
 use App\Modules\Audit\Models\CentralAuditLog;
 use App\Modules\Companies\Enums\CompanyStatus;
@@ -11,6 +14,8 @@ use App\Modules\Identity\Enums\UserStatus;
 use App\Modules\Identity\Models\Membership;
 use Database\Seeders\CentralDatabaseSeeder;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Notification;
 
 beforeEach(function () {
     $this->seed(CentralDatabaseSeeder::class);
@@ -135,10 +140,12 @@ describe('Parte B: Plataforma SaaS - Gestión de Personal y Accesos', function (
         $platformAuth = app(PlatformAuthorizationService::class);
         expect($platformAuth->isOperator($operator))->toBeTrue();
 
-        // Suspend operator's platform access
+        // Suspend operator's platform access (with mandatory audit reason)
         $suspendResponse = $this->actingAs($admin)
             ->withSession(['auth.2fa_passed' => true])
-            ->postJson("/platform/staff/{$operator->id}/toggle-suspension");
+            ->postJson("/platform/staff/{$operator->id}/toggle-suspension", [
+                'reason' => 'Suspensión preventiva por revisión operativa',
+            ]);
         $suspendResponse->assertOk();
 
         // Platform access is now denied
@@ -171,7 +178,9 @@ describe('Parte B: Plataforma SaaS - Gestión de Personal y Accesos', function (
 
         $response = $this->actingAs($admin)
             ->withSession(['auth.2fa_passed' => true])
-            ->deleteJson("/platform/staff/{$operator->id}");
+            ->deleteJson("/platform/staff/{$operator->id}", [
+                'reason' => 'Desvinculación del equipo administrativo central',
+            ]);
         $response->assertOk();
 
         expect($operator->fresh()->platformRoles)->toHaveCount(0);
@@ -189,14 +198,18 @@ describe('Parte B: Plataforma SaaS - Gestión de Personal y Accesos', function (
         // Attempting to revoke access from the sole admin fails
         $revokeResponse = $this->actingAs($soleAdmin)
             ->withSession(['auth.2fa_passed' => true])
-            ->deleteJson("/platform/staff/{$soleAdmin->id}");
+            ->deleteJson("/platform/staff/{$soleAdmin->id}", [
+                'reason' => 'Intento de auto-revocación siendo único administrador',
+            ]);
         $revokeResponse->assertUnprocessable()
             ->assertJsonValidationErrors(['user']);
 
         // Attempting to suspend the sole admin fails
         $suspendResponse = $this->actingAs($soleAdmin)
             ->withSession(['auth.2fa_passed' => true])
-            ->postJson("/platform/staff/{$soleAdmin->id}/toggle-suspension");
+            ->postJson("/platform/staff/{$soleAdmin->id}/toggle-suspension", [
+                'reason' => 'Intento de auto-suspensión siendo único administrador',
+            ]);
         $suspendResponse->assertUnprocessable()
             ->assertJsonValidationErrors(['user']);
 
@@ -215,7 +228,9 @@ describe('Parte B: Plataforma SaaS - Gestión de Personal y Accesos', function (
 
         $allowedSuspend = $this->actingAs($secondAdmin)
             ->withSession(['auth.2fa_passed' => true])
-            ->postJson("/platform/staff/{$soleAdmin->id}/toggle-suspension");
+            ->postJson("/platform/staff/{$soleAdmin->id}/toggle-suspension", [
+                'reason' => 'Reemplazo autorizado tras incorporar segundo administrador',
+            ]);
         $allowedSuspend->assertOk();
     });
 
@@ -312,5 +327,277 @@ describe('Parte B: Plataforma SaaS - Gestión de Personal y Accesos', function (
             ->withSession(['auth.2fa_passed' => true])
             ->get('/platform/audit');
         $pageResponse->assertOk();
+    });
+
+    test('anti-privilege-escalation blocks delegated manager from assigning super_admin or higher permissions or modifying super_admin', function () {
+        $superAdmin = createPlatformAdminUser();
+
+        $delegatedRole = PlatformRole::create([
+            'name' => 'Gestor Delegado de Personal',
+            'slug' => 'delegated_staff_manager',
+            'description' => 'Solo gestiona personal dentro de su mismo alcance.',
+        ]);
+        $staffPermIds = Permission::whereIn('slug', ['platform.staff.view', 'platform.staff.manage'])->pluck('id')->all();
+        $delegatedRole->permissions()->sync($staffPermIds);
+
+        $delegatedManager = User::factory()->create([
+            'status' => UserStatus::Active,
+            'email_verified_at' => now(),
+            'two_factor_secret' => encrypt('secret'),
+            'two_factor_confirmed_at' => now(),
+        ]);
+        $delegatedManager->platformRoles()->attach($delegatedRole->id, ['assigned_at' => now()]);
+
+        $superAdminRole = PlatformRole::where('slug', 'super_admin')->firstOrFail();
+        $financeRole = PlatformRole::where('slug', 'finance_analyst')->firstOrFail();
+
+        $this->actingAs($delegatedManager)->withSession(['auth.2fa_passed' => true]);
+
+        // Cannot onboard an operator as super_admin
+        $this->postJson('/platform/staff', [
+            'email' => 'escalated.admin@platform.test',
+            'name' => 'Escalada',
+            'role_ids' => [$superAdminRole->id],
+        ])->assertUnprocessable()->assertJsonValidationErrors(['role_ids']);
+
+        // Cannot assign finance_analyst because actor does not hold billing permissions
+        $this->postJson('/platform/staff', [
+            'email' => 'delegated.finance@platform.test',
+            'name' => 'Finance Escalation',
+            'role_ids' => [$financeRole->id],
+        ])->assertUnprocessable()->assertJsonValidationErrors(['role_ids']);
+
+        // Cannot suspend or modify an existing super_admin
+        $this->postJson("/platform/staff/{$superAdmin->id}/toggle-suspension", [
+            'reason' => 'Intento no autorizado sobre super_admin',
+        ])->assertUnprocessable()->assertJsonValidationErrors(['user']);
+    });
+
+    test('enforces self-protection even when multiple active administrators exist', function () {
+        $adminA = createPlatformAdminUser();
+        createPlatformAdminUser();
+
+        $this->actingAs($adminA)->withSession(['auth.2fa_passed' => true]);
+
+        $this->postJson("/platform/staff/{$adminA->id}/toggle-suspension", [
+            'reason' => 'Intento de auto-suspensión',
+        ])->assertUnprocessable()->assertJsonValidationErrors(['user']);
+
+        $this->deleteJson("/platform/staff/{$adminA->id}", [
+            'reason' => 'Intento de auto-revocación',
+        ])->assertUnprocessable()->assertJsonValidationErrors(['user']);
+
+        $this->postJson("/platform/staff/{$adminA->id}/terminate-sessions", [
+            'reason' => 'Intento de cerrar propia sesión',
+        ])->assertUnprocessable()->assertJsonValidationErrors(['user']);
+    });
+
+    test('onboarding sends activation email, prevents case-insensitive duplicate overwrite, and preserves suspension when editing roles', function () {
+        Notification::fake();
+        $admin = createPlatformAdminUser();
+        $auditorRole = PlatformRole::where('slug', 'platform_auditor')->firstOrFail();
+        $financeRole = PlatformRole::where('slug', 'finance_analyst')->firstOrFail();
+
+        $this->actingAs($admin)->withSession(['auth.2fa_passed' => true]);
+
+        // Mixed-case email + tags in name are normalized & sanitized, onboarding email dispatched
+        $this->postJson('/platform/staff', [
+            'email' => '  Auditor.B2B@Platform.Test ',
+            'name' => '<b>Lucía</b>   Torres ',
+            'role_ids' => [$auditorRole->id],
+        ])->assertCreated();
+
+        $operator = User::where('email', 'auditor.b2b@platform.test')->firstOrFail();
+        expect($operator->name)->toBe('Lucía Torres');
+
+        Notification::assertSentTo($operator, PlatformOperatorOnboardingNotification::class, function (PlatformOperatorOnboardingNotification $notification): bool {
+            return $notification->isNewAccount === true
+                && str_contains($notification->actionUrl, '/reset-password/');
+        });
+
+        // Suspend operator
+        $this->postJson("/platform/staff/{$operator->id}/toggle-suspension", [
+            'reason' => 'Suspensión de prueba antes de editar roles',
+        ])->assertOk();
+
+        // Attempting to re-onboard via POST /platform/staff must NOT overwrite or reactivate
+        $this->postJson('/platform/staff', [
+            'email' => 'AUDITOR.B2B@platform.test',
+            'name' => 'Otro Nombre',
+            'role_ids' => [$financeRole->id],
+        ])->assertUnprocessable()->assertJsonValidationErrors(['email']);
+
+        // Updating roles via PUT preserves suspended_at status
+        $this->putJson("/platform/staff/{$operator->id}/roles", [
+            'role_ids' => [$financeRole->id],
+        ])->assertOk();
+
+        $reloadedRoles = $operator->fresh()->platformRoles;
+        expect($reloadedRoles)->toHaveCount(1)
+            ->and($reloadedRoles->first()->slug)->toBe('finance_analyst')
+            ->and($reloadedRoles->every(fn (PlatformRole $r): bool => $r->pivot->suspended_at !== null))->toBeTrue();
+
+        // Reactivate and test resend-onboarding endpoint
+        $this->postJson("/platform/staff/{$operator->id}/toggle-suspension")->assertOk();
+        $this->postJson("/platform/staff/{$operator->id}/resend-onboarding")->assertOk();
+
+        Notification::assertSentToTimes($operator, PlatformOperatorOnboardingNotification::class, 2);
+        expect(CentralAuditLog::where('action', 'platform.staff.onboarding_resent')->where('auditable_id', (string) $operator->id)->exists())->toBeTrue();
+    });
+
+    test('mandatory audit reason, enriched audit log, and active DB session termination work on suspend, revoke, and manual terminate', function () {
+        $admin = createPlatformAdminUser();
+        $auditorRole = PlatformRole::where('slug', 'platform_auditor')->firstOrFail();
+
+        $operator = User::factory()->create([
+            'status' => UserStatus::Active,
+            'email_verified_at' => now(),
+            'remember_token' => 'old_token_12345',
+        ]);
+        $operator->platformRoles()->attach($auditorRole->id, ['assigned_at' => now()]);
+
+        DB::connection('central')->table((string) config('session.table', 'sessions'))->insert([
+            'id' => 'sess_staff_test_001',
+            'user_id' => $operator->id,
+            'ip_address' => '192.168.10.20',
+            'user_agent' => 'TestBrowser/1.0',
+            'payload' => base64_encode('test'),
+            'last_activity' => time(),
+        ]);
+
+        $this->actingAs($admin)->withSession(['auth.2fa_passed' => true]);
+
+        // Missing or too-short reason on suspend -> 422
+        $this->postJson("/platform/staff/{$operator->id}/toggle-suspension", [
+            'reason' => 'abc',
+        ])->assertUnprocessable()->assertJsonValidationErrors(['reason']);
+
+        // Missing reason on revoke -> 422
+        $this->deleteJson("/platform/staff/{$operator->id}", [])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['reason']);
+
+        // Manual session termination clears central sessions & rotates remember_token
+        $termRes = $this->postJson("/platform/staff/{$operator->id}/terminate-sessions", [
+            'reason' => 'Cierre preventivo de sesión por rotación de equipo',
+        ]);
+        $termRes->assertOk();
+        expect($termRes->json('terminated_sessions'))->toBe(1)
+            ->and(DB::connection('central')->table((string) config('session.table', 'sessions'))->where('user_id', $operator->id)->count())->toBe(0)
+            ->and($operator->fresh()->remember_token)->not->toBe('old_token_12345');
+
+        $audit = CentralAuditLog::where('action', 'platform.staff.sessions_terminated')
+            ->where('auditable_id', (string) $operator->id)
+            ->firstOrFail();
+        expect($audit->new_values['reason'] ?? null)->toBe('Cierre preventivo de sesión por rotación de equipo')
+            ->and($audit->ip_address)->not->toBeNull();
+    });
+
+    test('filters staff by search, status, and role with accurate security KPI summary', function () {
+        $admin = createPlatformAdminUser(['name' => 'Root Maestro', 'email' => 'root.maestro@platform.test']);
+
+        $pending2faUser = User::factory()->create([
+            'name' => 'Valeria Pendiente',
+            'email' => 'valeria.2fa@platform.test',
+            'status' => UserStatus::Active,
+            'email_verified_at' => null,
+            'two_factor_secret' => null,
+            'two_factor_confirmed_at' => null,
+        ]);
+        $financeRole = PlatformRole::where('slug', 'finance_analyst')->firstOrFail();
+        $pending2faUser->platformRoles()->attach($financeRole->id, ['assigned_at' => now()]);
+
+        $this->actingAs($admin)->withSession(['auth.2fa_passed' => true]);
+
+        $pendingRes = $this->getJson('/platform/staff?status=pending_2fa&search=valeria&role=finance_analyst');
+        $pendingRes->assertOk();
+
+        expect($pendingRes->json('operators'))->toHaveCount(1)
+            ->and($pendingRes->json('operators.0.email'))->toBe('valeria.2fa@platform.test')
+            ->and($pendingRes->json('operators.0.two_factor_enabled'))->toBeFalse()
+            ->and($pendingRes->json('summary.total_operators'))->toBe(2)
+            ->and($pendingRes->json('summary.pending_two_factor'))->toBe(1)
+            ->and($pendingRes->json('summary.active_admins'))->toBe(1);
+    });
+
+    test('super_admin can CRUD custom platform roles while protecting system and immutable roles and denying non-super_admin mutations', function () {
+        $superAdmin = createPlatformAdminUser();
+        $platformPerm = Permission::where('scope', PermissionScope::Platform)->where('slug', 'platform.audit.view')->firstOrFail();
+        $companyPerm = Permission::where('scope', PermissionScope::Company)->firstOrFail();
+
+        $this->actingAs($superAdmin)->withSession(['auth.2fa_passed' => true]);
+
+        // Create custom role (company-scoped permission must be ignored/stripped cleanly; here include 1 valid platform perm)
+        $createRes = $this->postJson('/platform/roles', [
+            'name' => 'Auditor Externo Especial',
+            'slug' => 'external_compliance_auditor',
+            'description' => 'Acceso temporal de auditoría externa.',
+            'permission_ids' => [$platformPerm->id],
+        ]);
+        $createRes->assertCreated();
+        $customRole = PlatformRole::where('slug', 'external_compliance_auditor')->firstOrFail();
+
+        // Update custom role
+        $billingPerm = Permission::where('scope', PermissionScope::Platform)->where('slug', 'platform.billing.view')->firstOrFail();
+        $this->putJson("/platform/roles/{$customRole->id}", [
+            'name' => 'Auditor Externo Senior',
+            'description' => 'Alcance ampliado a lectura financiera.',
+            'permission_ids' => [$platformPerm->id, $billingPerm->id],
+        ])->assertOk();
+        expect($customRole->fresh()->permissions)->toHaveCount(2);
+
+        // Reject creating role with only company-scoped permission
+        $this->postJson('/platform/roles', [
+            'name' => 'Rol Escalonado Invalido',
+            'slug' => 'invalid_company_scope_role',
+            'permission_ids' => [$companyPerm->id],
+        ])->assertUnprocessable();
+
+        // SuperAdmin role is immutable & system roles cannot be deleted
+        $superAdminRole = PlatformRole::where('slug', 'super_admin')->firstOrFail();
+        $this->putJson("/platform/roles/{$superAdminRole->id}", [
+            'name' => 'Hack SuperAdmin',
+            'permission_ids' => [$platformPerm->id],
+        ])->assertUnprocessable()->assertJsonValidationErrors(['role']);
+
+        $this->deleteJson("/platform/roles/{$superAdminRole->id}")
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['role']);
+
+        // Cannot delete custom role while assigned to an operator
+        $assignee = User::factory()->create(['status' => UserStatus::Active, 'email_verified_at' => now()]);
+        $assignee->platformRoles()->attach($customRole->id, ['assigned_at' => now()]);
+
+        $this->deleteJson("/platform/roles/{$customRole->id}")
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['role']);
+
+        // Detach and delete succeeds
+        $assignee->platformRoles()->detach();
+        $this->deleteJson("/platform/roles/{$customRole->id}")->assertOk();
+        expect(PlatformRole::where('id', $customRole->id)->exists())->toBeFalse();
+
+        // Non-super_admin with platform.staff.manage cannot create roles
+        $managerRole = PlatformRole::create([
+            'name' => 'Delegated Manager',
+            'slug' => 'delegated_mgr_test',
+        ]);
+        $managerRole->permissions()->sync(
+            Permission::whereIn('slug', ['platform.staff.view', 'platform.staff.manage'])->pluck('id')->all()
+        );
+        $delegatedUser = User::factory()->create([
+            'status' => UserStatus::Active,
+            'email_verified_at' => now(),
+            'two_factor_secret' => encrypt('secret'),
+            'two_factor_confirmed_at' => now(),
+        ]);
+        $delegatedUser->platformRoles()->attach($managerRole->id, ['assigned_at' => now()]);
+
+        $this->actingAs($delegatedUser)->withSession(['auth.2fa_passed' => true])
+            ->postJson('/platform/roles', [
+                'name' => 'Rol Prohibido',
+                'slug' => 'forbidden_role_test',
+                'permission_ids' => [$platformPerm->id],
+            ])->assertUnprocessable()->assertJsonValidationErrors(['role']);
     });
 });

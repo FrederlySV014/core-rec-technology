@@ -37,7 +37,7 @@ class InventoryStockService
             ]);
         }
 
-        return DB::transaction(function () use (
+        return DB::connection('tenant')->transaction(function () use (
             $product,
             $warehouse,
             $type,
@@ -113,13 +113,19 @@ class InventoryStockService
         ?User $actor = null,
         ?string $notes = null
     ): array {
+        if (! $product->item_type->isPhysical()) {
+            throw ValidationException::withMessages([
+                'product_id' => 'Los servicios intangibles no gestionan transferencias de stock físico.',
+            ]);
+        }
+
         if ($sourceWarehouse->id === $destinationWarehouse->id) {
             throw ValidationException::withMessages([
                 'destination_warehouse_id' => 'El almacén de destino debe ser diferente al almacén de origen.',
             ]);
         }
 
-        return DB::transaction(function () use (
+        return DB::connection('tenant')->transaction(function () use (
             $product,
             $sourceWarehouse,
             $destinationWarehouse,
@@ -127,6 +133,24 @@ class InventoryStockService
             $actor,
             $notes
         ) {
+            $orderedWarehouseIds = [$sourceWarehouse->id, $destinationWarehouse->id];
+            sort($orderedWarehouseIds);
+
+            foreach ($orderedWarehouseIds as $warehouseId) {
+                $stock = ProductStock::firstOrCreate(
+                    [
+                        'product_id' => $product->id,
+                        'warehouse_id' => $warehouseId,
+                    ],
+                    [
+                        'current_quantity' => 0.0000,
+                        'min_quantity' => 0.0000,
+                    ]
+                );
+
+                ProductStock::where('id', $stock->id)->lockForUpdate()->firstOrFail();
+            }
+
             $transferNoteOut = "Transferencia hacia almacén '{$destinationWarehouse->name}'. ".($notes ?: '');
             $outMovement = $this->recordMovement(
                 product: $product,
@@ -326,6 +350,12 @@ class InventoryStockService
         float $minQuantity,
         ?float $maxQuantity = null
     ): ProductStock {
+        if (! $product->item_type->isPhysical()) {
+            throw ValidationException::withMessages([
+                'product_id' => 'Los servicios intangibles no admiten umbrales de stock físico.',
+            ]);
+        }
+
         if ($minQuantity < 0) {
             throw ValidationException::withMessages([
                 'min_quantity' => 'El stock mínimo no puede ser negativo.',
@@ -338,22 +368,25 @@ class InventoryStockService
             ]);
         }
 
-        /** @var ProductStock $stock */
-        $stock = ProductStock::firstOrCreate(
-            [
-                'product_id' => $product->id,
-                'warehouse_id' => $warehouse->id,
-            ],
-            [
-                'current_quantity' => 0.0000,
-            ]
-        );
+        return DB::connection('tenant')->transaction(function () use ($product, $warehouse, $minQuantity, $maxQuantity): ProductStock {
+            /** @var ProductStock $stock */
+            $stock = ProductStock::firstOrCreate(
+                [
+                    'product_id' => $product->id,
+                    'warehouse_id' => $warehouse->id,
+                ],
+                [
+                    'current_quantity' => 0.0000,
+                ]
+            );
 
-        $stock->update([
-            'min_quantity' => $minQuantity,
-            'max_quantity' => $maxQuantity,
-        ]);
+            $lockedStock = ProductStock::where('id', $stock->id)->lockForUpdate()->firstOrFail();
+            $lockedStock->update([
+                'min_quantity' => $minQuantity,
+                'max_quantity' => $maxQuantity,
+            ]);
 
-        return $stock;
+            return $lockedStock;
+        });
     }
 }

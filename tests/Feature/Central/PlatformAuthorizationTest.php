@@ -93,7 +93,7 @@ describe('Platform Authorization (Central SaaS Administration)', function () {
             'legal_name' => 'Nueva Empresa SAC',
             'country_code' => 'PE',
             'tax_id_type' => 'RUC',
-            'tax_id' => '20601112223',
+            'tax_id' => '20601112222',
             'contact_email' => 'contacto@nueva.pe',
         ]);
         $response->assertForbidden();
@@ -114,7 +114,7 @@ describe('Platform Authorization (Central SaaS Administration)', function () {
             'legal_name' => 'Nueva Empresa SAC',
             'country_code' => 'PE',
             'tax_id_type' => 'RUC',
-            'tax_id' => '20601112223',
+            'tax_id' => '20601112222',
             'contact_email' => 'contacto@nueva.pe',
         ]);
         $response->assertCreated();

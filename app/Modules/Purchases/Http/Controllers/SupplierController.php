@@ -10,6 +10,7 @@ use App\Modules\Purchases\Models\Supplier;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 class SupplierController extends Controller
@@ -99,13 +100,15 @@ class SupplierController extends Controller
         /** @var Supplier $record */
         $record = Supplier::findOrFail((int) $supplier);
 
-        if ($record->orders()->exists() || $record->quotes()->exists()) {
-            throw ValidationException::withMessages([
-                'supplier' => 'No se puede eliminar un proveedor con cotizaciones u órdenes de compra asociadas. Desactívelo en su lugar.',
-            ]);
-        }
+        DB::connection('tenant')->transaction(function () use ($record): void {
+            if ($record->orders()->exists() || $record->quotes()->exists()) {
+                throw ValidationException::withMessages([
+                    'supplier' => 'No se puede eliminar un proveedor con cotizaciones u órdenes de compra asociadas. Desactívelo en su lugar.',
+                ]);
+            }
 
-        $record->delete();
+            $record->delete();
+        });
 
         if ($request->wantsJson()) {
             return response()->json([

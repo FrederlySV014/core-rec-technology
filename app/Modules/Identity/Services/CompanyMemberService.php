@@ -8,6 +8,7 @@ use App\Modules\Access\Models\Permission;
 use App\Modules\Access\Services\CompanyAuthorizationService;
 use App\Modules\Audit\Models\CentralAuditLog;
 use App\Modules\Companies\Models\Company;
+use App\Modules\Companies\Models\CompanyLocation;
 use App\Modules\Identity\Enums\MembershipStatus;
 use App\Modules\Identity\Models\CompanyInvitation;
 use App\Modules\Identity\Models\Membership;
@@ -31,7 +32,7 @@ class CompanyMemberService
      *
      * @throws ValidationException
      */
-    public function checkUserLimit(Company $company, bool $includePending = true): void
+    public function checkUserLimit(Company $company, bool $includePending = true, ?int $excludeInvitationId = null): void
     {
         Company::where('id', $company->id)->lockForUpdate()->first();
 
@@ -52,6 +53,7 @@ class CompanyMemberService
             $pendingInvites = CompanyInvitation::where('company_id', $company->id)
                 ->where('status', 'pending')
                 ->where('expires_at', '>', now())
+                ->when($excludeInvitationId !== null, fn ($q) => $q->where('id', '!=', $excludeInvitationId))
                 ->count();
 
             $occupied += $pendingInvites;
@@ -60,6 +62,28 @@ class CompanyMemberService
         if ($occupied >= $license->max_users) {
             throw ValidationException::withMessages([
                 'license' => "Límite de usuarios de la licencia alcanzado ({$license->max_users} usuarios permitidos). No es posible incorporar más miembros.",
+            ]);
+        }
+    }
+
+    /**
+     * Validate that an assigned location belongs to the target company.
+     *
+     * @throws ValidationException
+     */
+    protected function assertValidLocation(Company $company, ?int $locationId): void
+    {
+        if ($locationId === null) {
+            return;
+        }
+
+        $exists = CompanyLocation::where('company_id', $company->id)
+            ->where('id', $locationId)
+            ->exists();
+
+        if (! $exists) {
+            throw ValidationException::withMessages([
+                'default_location_id' => 'La sede seleccionada no pertenece a esta empresa.',
             ]);
         }
     }
@@ -107,14 +131,23 @@ class CompanyMemberService
      * @param  list<int>  $roleIds
      * @return array{invitation: CompanyInvitation, plain_token: string}
      */
-    public function createInvitation(Company $company, string $email, array $roleIds, User $actor): array
-    {
+    public function createInvitation(
+        Company $company,
+        string $email,
+        array $roleIds,
+        User $actor,
+        ?int $defaultLocationId = null
+    ): array {
+        $email = strtolower(trim($email));
+
         $licenseResult = $this->licenseResolver->resolveEffectiveLicense($company);
         if ($licenseResult->validityStatus === LicenseValidityStatus::Expired) {
             throw ValidationException::withMessages([
                 'license' => 'No es posible emitir nuevas invitaciones mientras la licencia de la empresa se encuentre vencida.',
             ]);
         }
+
+        $this->assertValidLocation($company, $defaultLocationId);
 
         // Check if user is already an active member of this company
         $existingMembership = Membership::where('company_id', $company->id)
@@ -161,11 +194,8 @@ class CompanyMemberService
             ]);
         }
 
-        return DB::connection('central')->transaction(function () use ($company, $email, $validRoleIds, $actor) {
-            // Enforce license user limit under lock
-            $this->checkUserLimit($company, includePending: true);
-
-            // Invalidate any previous pending invitation for this email in this company
+        return DB::connection('central')->transaction(function () use ($company, $email, $validRoleIds, $actor, $defaultLocationId) {
+            // Invalidate any previous pending invitation for this email in this company before checking seat availability
             CompanyInvitation::where('company_id', $company->id)
                 ->where('email', $email)
                 ->where('status', 'pending')
@@ -174,6 +204,9 @@ class CompanyMemberService
                     'cancelled_at' => now(),
                 ]);
 
+            // Enforce license user limit under lock
+            $this->checkUserLimit($company, includePending: true);
+
             [$plainToken, $tokenHash] = CompanyInvitation::createTokenPair();
 
             $invitation = CompanyInvitation::create([
@@ -181,6 +214,7 @@ class CompanyMemberService
                 'email' => $email,
                 'token_hash' => $tokenHash,
                 'role_ids' => $validRoleIds,
+                'default_location_id' => $defaultLocationId,
                 'invited_by_user_id' => $actor->id,
                 'status' => 'pending',
                 'expires_at' => now()->addDays(7),
@@ -195,6 +229,7 @@ class CompanyMemberService
                 'new_values' => [
                     'email' => $email,
                     'role_ids' => $validRoleIds,
+                    'default_location_id' => $defaultLocationId,
                     'expires_at' => $invitation->expires_at->toIso8601String(),
                 ],
                 'created_at' => now(),
@@ -235,7 +270,10 @@ class CompanyMemberService
         }
 
         return DB::connection('central')->transaction(function () use ($invitation, $actor, $company) {
-            $this->checkUserLimit($company, includePending: true);
+            $excludeId = $invitation->status === 'pending' && ! $invitation->isExpired()
+                ? $invitation->id
+                : null;
+            $this->checkUserLimit($company, includePending: true, excludeInvitationId: $excludeId);
 
             [$plainToken, $tokenHash] = CompanyInvitation::createTokenPair();
 
@@ -337,6 +375,11 @@ class CompanyMemberService
 
             $this->checkUserLimit($company, includePending: false);
 
+            $locationId = $lockedInvitation->default_location_id;
+            if ($locationId !== null && ! CompanyLocation::where('company_id', $company->id)->where('id', $locationId)->exists()) {
+                $locationId = null;
+            }
+
             $membership = Membership::where('company_id', $company->id)
                 ->where('user_id', $user->id)
                 ->first();
@@ -346,13 +389,16 @@ class CompanyMemberService
                     'company_id' => $company->id,
                     'user_id' => $user->id,
                     'status' => MembershipStatus::Active,
-                    'joined_at' => now(),
+                    'default_location_id' => $locationId,
                 ]);
             } else {
-                $membership->update([
+                $updateAttrs = [
                     'status' => MembershipStatus::Active,
-                    'joined_at' => now(),
-                ]);
+                ];
+                if ($locationId !== null) {
+                    $updateAttrs['default_location_id'] = $locationId;
+                }
+                $membership->update($updateAttrs);
             }
 
             if (! empty($lockedInvitation->role_ids)) {
@@ -506,23 +552,23 @@ class CompanyMemberService
      *
      * @param  list<int>  $roleIds
      */
-    public function assignRoles(Company $company, Membership $membership, array $roleIds, User $actor): void
-    {
-        // Check if removing admin capacity from the last admin
-        $targetRolesHaveAdmin = CompanyRole::where('company_id', $company->id)
-            ->whereIn('id', $roleIds)
-            ->whereHas('permissions', fn ($q) => $q->where('slug', 'commercial.members.manage'))
-            ->exists();
-
-        if (! $targetRolesHaveAdmin) {
-            $this->ensureNotLastCompanyAdmin($company, $membership);
-        }
-
+    public function assignRoles(
+        Company $company,
+        Membership $membership,
+        array $roleIds,
+        User $actor,
+        ?int $defaultLocationId = null,
+        bool $updateLocation = false
+    ): void {
         if ($membership->user_id === $actor->id) {
             throw ValidationException::withMessages([
                 'member' => 'No está permitido modificar los roles de su propia membresía.',
                 'membership' => 'No está permitido modificar los roles de su propia membresía.',
             ]);
+        }
+
+        if ($updateLocation) {
+            $this->assertValidLocation($company, $defaultLocationId);
         }
 
         // Filter roleIds to ensure they belong exclusively to this company
@@ -534,7 +580,7 @@ class CompanyMemberService
         // Expired license check: privilege expansion forbidden
         $licenseResult = $this->licenseResolver->resolveEffectiveLicense($company);
         if ($licenseResult->validityStatus === LicenseValidityStatus::Expired) {
-            $currentRoleIds = $membership->roles()->pluck('id')->all();
+            $currentRoleIds = $membership->roles()->pluck('company_roles.id')->all();
             $addedRoleIds = array_diff($validRoleIds, $currentRoleIds);
             if (! empty($addedRoleIds)) {
                 throw ValidationException::withMessages([
@@ -573,7 +619,7 @@ class CompanyMemberService
 
         // Check if removing admin capacity from the last admin
         $targetRolesHaveAdmin = CompanyRole::where('company_id', $company->id)
-            ->whereIn('id', $roleIds)
+            ->whereIn('id', $validRoleIds)
             ->whereHas('permissions', fn ($q) => $q->whereIn('slug', ['commercial.members.manage', 'commercial.members.assign_roles']))
             ->exists();
 
@@ -593,8 +639,28 @@ class CompanyMemberService
             ]);
         }
 
-        DB::connection('central')->transaction(function () use ($membership, $validRoleIds, $actor, $company) {
+        DB::connection('central')->transaction(function () use ($membership, $validRoleIds, $actor, $company, $defaultLocationId, $updateLocation) {
+            $oldRoleIds = $membership->roles()->pluck('company_roles.id')->all();
+            $oldLocationId = $membership->default_location_id;
+
             $membership->syncRoles($validRoleIds);
+
+            if ($updateLocation) {
+                $membership->update([
+                    'default_location_id' => $defaultLocationId,
+                ]);
+            }
+
+            $oldValues = ['role_ids' => $oldRoleIds];
+            $newValues = [
+                'target_user_id' => $membership->user_id,
+                'role_ids' => $validRoleIds,
+            ];
+
+            if ($updateLocation) {
+                $oldValues['default_location_id'] = $oldLocationId;
+                $newValues['default_location_id'] = $defaultLocationId;
+            }
 
             CentralAuditLog::create([
                 'user_id' => $actor->id,
@@ -602,9 +668,45 @@ class CompanyMemberService
                 'action' => 'company.membership.roles_updated',
                 'auditable_type' => $membership->getMorphClass(),
                 'auditable_id' => (string) $membership->id,
+                'old_values' => $oldValues,
+                'new_values' => $newValues,
+                'created_at' => now(),
+            ]);
+        });
+    }
+
+    /**
+     * Update the default operational branch assigned to a member.
+     */
+    public function updateDefaultLocation(
+        Company $company,
+        Membership $membership,
+        ?int $defaultLocationId,
+        User $actor
+    ): void {
+        if ((int) $membership->company_id !== (int) $company->id) {
+            abort(404);
+        }
+
+        $this->assertValidLocation($company, $defaultLocationId);
+
+        DB::connection('central')->transaction(function () use ($company, $membership, $defaultLocationId, $actor): void {
+            $oldLocationId = $membership->default_location_id;
+
+            $membership->update([
+                'default_location_id' => $defaultLocationId,
+            ]);
+
+            CentralAuditLog::create([
+                'user_id' => $actor->id,
+                'company_id' => $company->id,
+                'action' => 'company.membership.location_updated',
+                'auditable_type' => $membership->getMorphClass(),
+                'auditable_id' => (string) $membership->id,
+                'old_values' => ['default_location_id' => $oldLocationId],
                 'new_values' => [
                     'target_user_id' => $membership->user_id,
-                    'role_ids' => $validRoleIds,
+                    'default_location_id' => $defaultLocationId,
                 ],
                 'created_at' => now(),
             ]);

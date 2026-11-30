@@ -6,6 +6,7 @@ use App\Modules\Access\Models\CompanyRole;
 use App\Modules\Access\Models\Permission;
 use App\Modules\Catalog\Enums\ItemType;
 use App\Modules\Catalog\Enums\TaxClassification;
+use App\Modules\Catalog\Models\PriceList;
 use App\Modules\Catalog\Models\Product;
 use App\Modules\Catalog\Models\UnitOfMeasure;
 use App\Modules\Companies\Enums\CompanyStatus;
@@ -24,6 +25,7 @@ use App\Modules\Licensing\Models\Module;
 use App\Modules\Provisioning\Enums\ProvisioningStatus;
 use App\Modules\Provisioning\Services\TenantProvisioningService;
 use App\Modules\Sales\Models\Customer;
+use App\Modules\Sales\Models\SalesQuote;
 use App\Modules\Tenancy\Services\TenantConnectionManager;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Str;
@@ -288,5 +290,216 @@ describe('Full Sales Cycle: Quotes, Orders, Discounts, Taxes & Stock Rules (Phas
             ->withSession(['company_2fa_verified_at' => now()->timestamp])
             ->postJson("/app/{$company->slug}/sales/{$orderId}/cancel")
             ->assertStatus(403);
+    });
+
+    test('completes and cancels service sales and sales notes without creating physical stock or Kardex movements', function () use (&$cleanupCompanies) {
+        $setup = createSalesCycleCompany('srv-kardex', $cleanupCompanies);
+        $company = $setup['company'];
+        $user = $setup['user'];
+
+        $manager = app(TenantConnectionManager::class);
+        $manager->connect($company);
+        $unit = UnitOfMeasure::create(['code' => 'ZZ', 'name' => 'Servicio', 'is_active' => true]);
+        $service = Product::create([
+            'sku' => 'SRV-INST',
+            'name' => 'Instalación Técnica',
+            'unit_of_measure_id' => $unit->id,
+            'item_type' => ItemType::Service,
+            'tax_classification' => TaxClassification::Taxable18,
+            'price_includes_tax' => true,
+            'is_active' => true,
+        ]);
+        $warehouse = Warehouse::create(['name' => 'Central', 'code' => 'ALM-01', 'is_default' => true, 'is_active' => true]);
+        $manager->disconnect();
+
+        // 1. Direct sale of service completes without creating ProductStock or StockMovement
+        $orderResp = $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$company->slug}/sales", [
+                'warehouse_id' => $warehouse->id,
+                'payment_method' => 'credit',
+                'order_mode' => 'direct_sale',
+                'items' => [
+                    ['product_id' => $service->id, 'quantity' => 2, 'unit_price' => 150.00],
+                ],
+            ]);
+        $orderResp->assertCreated()->assertJsonPath('order.status', 'completed');
+
+        $manager->connect($company);
+        expect(ProductStock::where('product_id', $service->id)->count())->toBe(0)
+            ->and(StockMovement::where('product_id', $service->id)->count())->toBe(0);
+        $manager->disconnect();
+
+        // Cancelling the service order also creates zero Kardex movements
+        $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$company->slug}/sales/{$orderResp->json('order.id')}/cancel", [
+                'reason' => 'Servicio reprogramado',
+            ])->assertOk();
+
+        // 2. Sales note of service issues and cancels cleanly without stock records
+        $noteResp = $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$company->slug}/sales/notes", [
+                'warehouse_id' => $warehouse->id,
+                'payment_method' => 'cash',
+                'items' => [
+                    ['product_id' => $service->id, 'quantity' => 1, 'unit_price' => 80.00],
+                ],
+            ]);
+        $noteResp->assertCreated()->assertJsonPath('note.status', 'issued');
+
+        $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$company->slug}/sales/notes/{$noteResp->json('note.id')}/cancel")
+            ->assertOk()
+            ->assertJsonPath('note.status', 'cancelled');
+
+        $manager->connect($company);
+        expect(ProductStock::where('product_id', $service->id)->count())->toBe(0)
+            ->and(StockMovement::where('product_id', $service->id)->count())->toBe(0);
+        $manager->disconnect();
+    });
+
+    test('supports quote rejection, blocks expired quotes conversion, and rejects inactive entities', function () use (&$cleanupCompanies) {
+        $setup = createSalesCycleCompany('quote-rules', $cleanupCompanies);
+        $company = $setup['company'];
+        $user = $setup['user'];
+
+        $manager = app(TenantConnectionManager::class);
+        $manager->connect($company);
+        $unit = UnitOfMeasure::create(['code' => 'NIU', 'name' => 'Unidad', 'is_active' => true]);
+        $activeProduct = Product::create(['sku' => 'ACT-01', 'name' => 'Activo', 'unit_of_measure_id' => $unit->id, 'item_type' => ItemType::Standard, 'is_active' => true]);
+        $inactiveProduct = Product::create(['sku' => 'INA-01', 'name' => 'Inactivo', 'unit_of_measure_id' => $unit->id, 'item_type' => ItemType::Standard, 'is_active' => false]);
+        $inactiveCustomer = Customer::create(['document_type' => 'dni', 'document_number' => '88776655', 'name' => 'Cliente Inactivo', 'is_active' => false]);
+        $inactivePriceList = PriceList::create(['name' => 'Inactiva', 'code' => 'INA', 'currency_code' => 'PEN', 'is_default' => false, 'is_active' => false]);
+        $warehouse = Warehouse::create(['name' => 'Central', 'code' => 'ALM-01', 'is_default' => true, 'is_active' => true]);
+        $manager->disconnect();
+
+        // Inactive customer, price list, or product rejected on order & quote creation
+        $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$company->slug}/sales", [
+                'warehouse_id' => $warehouse->id,
+                'customer_id' => $inactiveCustomer->id,
+                'price_list_id' => $inactivePriceList->id,
+                'payment_method' => 'cash',
+                'order_mode' => 'draft',
+                'items' => [
+                    ['product_id' => $inactiveProduct->id, 'quantity' => 1, 'unit_price' => 10.00],
+                ],
+            ])->assertStatus(422)
+            ->assertJsonValidationErrors(['customer_id', 'price_list_id', 'items.0.product_id']);
+
+        // Reject quote lifecycle
+        $quote1 = $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$company->slug}/sales/quotes", [
+                'warehouse_id' => $warehouse->id,
+                'items' => [
+                    ['product_id' => $activeProduct->id, 'quantity' => 2, 'unit_price' => 45.00],
+                ],
+            ])->assertCreated();
+
+        $q1Id = $quote1->json('quote.id');
+        $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$company->slug}/sales/quotes/{$q1Id}/reject")
+            ->assertOk()
+            ->assertJsonPath('quote.status', 'rejected');
+
+        $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$company->slug}/sales/quotes/{$q1Id}/convert", ['order_mode' => 'draft'])
+            ->assertStatus(422);
+
+        // Expired quote cannot be converted and transitions to expired
+        $quote2 = $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$company->slug}/sales/quotes", [
+                'warehouse_id' => $warehouse->id,
+                'valid_until' => now()->subDays(2)->toDateString(),
+                'items' => [
+                    ['product_id' => $activeProduct->id, 'quantity' => 1, 'unit_price' => 45.00],
+                ],
+            ])->assertCreated();
+
+        $q2Id = $quote2->json('quote.id');
+        $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$company->slug}/sales/quotes/{$q2Id}/convert", ['order_mode' => 'draft'])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['status']);
+
+        $manager->connect($company);
+        expect(SalesQuote::findOrFail($q2Id)->status->value)->toBe('expired');
+        $manager->disconnect();
+    });
+
+    test('exposes company currency, sales notes, status filter, and note detail endpoint on sales index', function () use (&$cleanupCompanies) {
+        $setup = createSalesCycleCompany('index-notes', $cleanupCompanies);
+        $company = $setup['company'];
+        $user = $setup['user'];
+
+        $manager = app(TenantConnectionManager::class);
+        $manager->connect($company);
+        $unit = UnitOfMeasure::create(['code' => 'NIU', 'name' => 'Unidad', 'is_active' => true]);
+        $product = Product::create(['sku' => 'POS-01', 'name' => 'Teclado POS', 'unit_of_measure_id' => $unit->id, 'item_type' => ItemType::Standard, 'is_active' => true]);
+        $warehouse = Warehouse::create(['name' => 'Central', 'code' => 'ALM-01', 'is_default' => true, 'is_active' => true]);
+        app(InventoryStockService::class)->recordMovement($product, $warehouse, StockMovementType::Initial, 20.0, $user);
+        $manager->disconnect();
+
+        // Create 1 draft order, 1 completed order, and 1 sales note
+        $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$company->slug}/sales", [
+                'warehouse_id' => $warehouse->id,
+                'payment_method' => 'cash',
+                'order_mode' => 'draft',
+                'items' => [['product_id' => $product->id, 'quantity' => 1, 'unit_price' => 50.00]],
+            ])->assertCreated();
+
+        $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$company->slug}/sales", [
+                'warehouse_id' => $warehouse->id,
+                'payment_method' => 'card',
+                'order_mode' => 'direct_sale',
+                'items' => [['product_id' => $product->id, 'quantity' => 1, 'unit_price' => 100.00]],
+            ])->assertCreated();
+
+        $noteResp = $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$company->slug}/sales/notes", [
+                'warehouse_id' => $warehouse->id,
+                'payment_method' => 'yape_plin',
+                'items' => [['product_id' => $product->id, 'quantity' => 1, 'unit_price' => 40.00]],
+            ])->assertCreated();
+
+        $noteId = $noteResp->json('note.id');
+
+        // Index returns currency, sales_notes, notes_count, and combined today_total (100 + 40 = 140)
+        $indexResp = $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->getJson("/app/{$company->slug}/sales?status=draft");
+
+        $indexResp->assertOk()
+            ->assertJsonPath('company.currency.code', 'PEN')
+            ->assertJsonPath('stats.notes_count', 1)
+            ->assertJsonPath('stats.today_count', 2)
+            ->assertJsonCount(1, 'orders')
+            ->assertJsonPath('orders.0.status', 'draft')
+            ->assertJsonCount(1, 'sales_notes')
+            ->assertJsonPath('sales_notes.0.note_number', 'NV-000001');
+
+        expect((float) $indexResp->json('stats.today_total'))->toBe(140.0);
+
+        // Sales note detail endpoint returns full receipt
+        $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->getJson("/app/{$company->slug}/sales/notes/{$noteId}")
+            ->assertOk()
+            ->assertJsonPath('note.note_number', 'NV-000001')
+            ->assertJsonCount(1, 'note.items');
     });
 });

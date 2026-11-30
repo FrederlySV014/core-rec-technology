@@ -28,9 +28,12 @@ use Illuminate\Support\Carbon;
  * @property string $customer_name
  * @property string|null $customer_address
  * @property string $currency_code
+ * @property string $payment_terms
+ * @property list<array{amount: float, due_date: string}>|null $installments
  * @property string $subtotal
  * @property string $tax_amount
  * @property string $total_amount
+ * @property string|null $amount_in_words
  * @property BillingProvider $provider
  * @property BillingEnvironment $environment
  * @property ElectronicDocumentStatus $status
@@ -42,6 +45,7 @@ use Illuminate\Support\Carbon;
  * @property string|null $hash_cpe
  * @property string|null $xml_path
  * @property string|null $cdr_path
+ * @property string|null $summary_xml_path
  * @property array<string, mixed>|null $provider_response
  * @property int $attempts_count
  * @property Carbon|null $issued_at
@@ -52,6 +56,7 @@ use Illuminate\Support\Carbon;
  * @property-read SalesNote|null $salesNote
  * @property-read ElectronicDocument|null $relatedDocument
  * @property-read Collection<int, ElectronicDocumentItem> $items
+ * @property-read Collection<int, ElectronicDocument> $creditNotes
  */
 class ElectronicDocument extends TenantModel
 {
@@ -76,9 +81,12 @@ class ElectronicDocument extends TenantModel
         'customer_name',
         'customer_address',
         'currency_code',
+        'payment_terms',
+        'installments',
         'subtotal',
         'tax_amount',
         'total_amount',
+        'amount_in_words',
         'provider',
         'environment',
         'status',
@@ -90,6 +98,7 @@ class ElectronicDocument extends TenantModel
         'hash_cpe',
         'xml_path',
         'cdr_path',
+        'summary_xml_path',
         'provider_response',
         'attempts_count',
         'issued_at',
@@ -107,6 +116,7 @@ class ElectronicDocument extends TenantModel
             'sales_order_id' => 'integer',
             'sales_note_id' => 'integer',
             'related_document_id' => 'integer',
+            'installments' => 'array',
             'subtotal' => 'decimal:4',
             'tax_amount' => 'decimal:4',
             'total_amount' => 'decimal:4',
@@ -150,5 +160,16 @@ class ElectronicDocument extends TenantModel
     public function items(): HasMany
     {
         return $this->hasMany(ElectronicDocumentItem::class, 'electronic_document_id');
+    }
+
+    /**
+     * Credit notes referencing this electronic document.
+     *
+     * @return HasMany<ElectronicDocument, $this>
+     */
+    public function creditNotes(): HasMany
+    {
+        return $this->hasMany(self::class, 'related_document_id')
+            ->where('document_type', ElectronicDocumentType::CreditNote->value);
     }
 }

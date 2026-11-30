@@ -22,6 +22,8 @@ use App\Modules\Licensing\Models\License;
 use App\Modules\Licensing\Models\Module;
 use App\Modules\Provisioning\Enums\ProvisioningStatus;
 use App\Modules\Provisioning\Services\TenantProvisioningService;
+use App\Modules\Purchases\Models\PurchaseReceiptItem;
+use App\Modules\Purchases\Models\Supplier;
 use App\Modules\Tenancy\Services\TenantConnectionManager;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Str;
@@ -299,5 +301,208 @@ describe('Purchases & Suppliers Workflow (Phase 21)', function () {
                 'document_type' => 'ruc',
                 'name' => 'No Autorizado',
             ])->assertStatus(403);
+    });
+
+    test('rejects duplicate receipt item lines and skips physical Kardex inflow for intangible service products', function () use (&$cleanupCompanies) {
+        $setup = createPurchasesTestCompany('dup-service', $cleanupCompanies);
+        $company = $setup['company'];
+        $user = $setup['user'];
+
+        $manager = app(TenantConnectionManager::class);
+        $manager->connect($company);
+        $unit = UnitOfMeasure::create(['code' => 'NIU', 'name' => 'Unidad', 'is_active' => true]);
+        $serviceUnit = UnitOfMeasure::create(['code' => 'ZZ', 'name' => 'Servicio', 'is_active' => true]);
+
+        $physicalProduct = Product::create([
+            'sku' => 'MON-PUR-01',
+            'name' => 'Monitor 27',
+            'cost_price' => 400.00,
+            'unit_of_measure_id' => $unit->id,
+            'item_type' => ItemType::Standard,
+            'is_active' => true,
+        ]);
+        $serviceProduct = Product::create([
+            'sku' => 'SRV-CALIB',
+            'name' => 'Calibración Técnica',
+            'cost_price' => 80.00,
+            'unit_of_measure_id' => $serviceUnit->id,
+            'item_type' => ItemType::Service,
+            'is_active' => true,
+        ]);
+        $warehouse = Warehouse::create([
+            'name' => 'Central',
+            'code' => 'ALM-01',
+            'is_default' => true,
+            'is_active' => true,
+        ]);
+        $supplier = Supplier::create([
+            'document_type' => 'ruc',
+            'document_number' => '20111222333',
+            'name' => 'Proveedor Mixto S.A.C.',
+            'is_active' => true,
+        ]);
+        $manager->disconnect();
+
+        // Create and approve order with 1 physical line + 1 service line
+        $orderResp = $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$company->slug}/purchases/orders", [
+                'supplier_id' => $supplier->id,
+                'warehouse_id' => $warehouse->id,
+                'items' => [
+                    ['product_id' => $physicalProduct->id, 'quantity' => 10, 'unit_cost' => 400.00],
+                    ['product_id' => $serviceProduct->id, 'quantity' => 2, 'unit_cost' => 80.00],
+                ],
+            ])->assertCreated();
+
+        $orderId = $orderResp->json('order.id');
+        $physicalLineId = $orderResp->json('order.items.0.id');
+        $serviceLineId = $orderResp->json('order.items.1.id');
+
+        $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$company->slug}/purchases/orders/{$orderId}/approve")
+            ->assertOk();
+
+        // 1. Duplicate purchase_order_item_id in same receipt MUST be rejected (422)
+        $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$company->slug}/purchases/orders/{$orderId}/receipts", [
+                'items' => [
+                    ['purchase_order_item_id' => $physicalLineId, 'received_quantity' => 6],
+                    ['purchase_order_item_id' => $physicalLineId, 'received_quantity' => 6],
+                ],
+            ])->assertStatus(422)
+            ->assertJsonValidationErrors(['items.1.purchase_order_item_id']);
+
+        // 2. Receive full quantities -> ONLY physical product generates stock & Kardex movement
+        $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$company->slug}/purchases/orders/{$orderId}/receipts", [
+                'items' => [
+                    ['purchase_order_item_id' => $physicalLineId, 'received_quantity' => 10],
+                    ['purchase_order_item_id' => $serviceLineId, 'received_quantity' => 2],
+                ],
+            ])->assertCreated()
+            ->assertJsonPath('order_status', 'received');
+
+        $manager->connect($company);
+        expect(PurchaseReceiptItem::count())->toBe(2)
+            ->and((float) ProductStock::where('product_id', $physicalProduct->id)->value('current_quantity'))->toBe(10.0)
+            ->and(ProductStock::where('product_id', $serviceProduct->id)->count())->toBe(0)
+            ->and(StockMovement::where('product_id', $serviceProduct->id)->count())->toBe(0);
+        $manager->disconnect();
+    });
+
+    test('enforces quote expiration, rejection workflow, supplier normalization and deletion protection', function () use (&$cleanupCompanies) {
+        $setup = createPurchasesTestCompany('quotes-suppliers', $cleanupCompanies);
+        $company = $setup['company'];
+        $user = $setup['user'];
+
+        $manager = app(TenantConnectionManager::class);
+        $manager->connect($company);
+        $unit = UnitOfMeasure::create(['code' => 'NIU', 'name' => 'Unidad', 'is_active' => true]);
+        $product = Product::create([
+            'sku' => 'CABLE-RED',
+            'name' => 'Cable Red Cat6',
+            'cost_price' => 50.00,
+            'unit_of_measure_id' => $unit->id,
+            'item_type' => ItemType::Standard,
+            'is_active' => true,
+        ]);
+        $warehouse = Warehouse::create([
+            'name' => 'Almacén Norte',
+            'code' => 'ALM-N',
+            'is_default' => true,
+            'is_active' => true,
+        ]);
+        $manager->disconnect();
+
+        // 1. Blank document_number normalized to null across two suppliers without unique violation
+        $supA = $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$company->slug}/purchases/suppliers", [
+                'document_type' => 'other',
+                'document_number' => '   ',
+                'name' => 'Proveedor Sin Doc A',
+            ])->assertCreated();
+
+        $supB = $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$company->slug}/purchases/suppliers", [
+                'document_type' => 'other',
+                'document_number' => '',
+                'name' => 'Proveedor Sin Doc B',
+            ])->assertCreated();
+
+        expect($supA->json('supplier.document_number'))->toBeNull()
+            ->and($supB->json('supplier.document_number'))->toBeNull();
+
+        $supAId = $supA->json('supplier.id');
+        $supBId = $supB->json('supplier.id');
+
+        // 2. Expired quote cannot be converted to order
+        $expiredQuote = $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$company->slug}/purchases/quotes", [
+                'supplier_id' => $supAId,
+                'warehouse_id' => $warehouse->id,
+                'valid_until' => now()->subDays(2)->toDateString(),
+                'items' => [
+                    ['product_id' => $product->id, 'quantity' => 5, 'unit_cost' => 45.00],
+                ],
+            ])->assertCreated();
+
+        $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$company->slug}/purchases/quotes/{$expiredQuote->json('quote.id')}/convert")
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['status']);
+
+        // 3. Reject an active quote and prevent converting it afterwards
+        $activeQuote = $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$company->slug}/purchases/quotes", [
+                'supplier_id' => $supAId,
+                'warehouse_id' => $warehouse->id,
+                'valid_until' => now()->addDays(10)->toDateString(),
+                'items' => [
+                    ['product_id' => $product->id, 'quantity' => 10, 'unit_cost' => 44.00],
+                ],
+            ])->assertCreated();
+
+        $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$company->slug}/purchases/quotes/{$activeQuote->json('quote.id')}/reject")
+            ->assertOk()
+            ->assertJsonPath('quote.status', 'rejected');
+
+        $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$company->slug}/purchases/quotes/{$activeQuote->json('quote.id')}/convert")
+            ->assertStatus(422);
+
+        // 4. Cannot delete supplier with quotes, CAN delete clean supplier B, and index exposes currency + global stats + can_delete
+        $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->deleteJson("/app/{$company->slug}/purchases/suppliers/{$supAId}")
+            ->assertStatus(422);
+
+        $indexResp = $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->getJson("/app/{$company->slug}/purchases")
+            ->assertOk()
+            ->assertJsonPath('company.currency.code', 'PEN')
+            ->assertJsonPath('stats.quotes_count', 2)
+            ->assertJsonPath('stats.suppliers_count', 2);
+
+        $suppliersById = collect($indexResp->json('suppliers'))->keyBy('id');
+        expect($suppliersById[$supAId]['can_delete'])->toBeFalse()
+            ->and($suppliersById[$supBId]['can_delete'])->toBeTrue();
+
+        $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->deleteJson("/app/{$company->slug}/purchases/suppliers/{$supBId}")
+            ->assertOk();
     });
 });

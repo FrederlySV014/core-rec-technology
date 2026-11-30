@@ -518,4 +518,130 @@ describe('Advanced Inventory: Returns, Physical Counts, Alerts & Consistency (Ph
             ->postJson("/app/{$company->slug}/inventory/counts", [])
             ->assertStatus(403);
     });
+
+    test('rejects stock operations on intangible service products and excludes them from inventory index', function () use (&$cleanupCompanies) {
+        $setup = createAdvancedInventoryCompany('service-block', $cleanupCompanies);
+        $company = $setup['company'];
+        $user = $setup['user'];
+
+        $manager = app(TenantConnectionManager::class);
+        $manager->connect($company);
+        $unit = UnitOfMeasure::create(['code' => 'NIU', 'name' => 'Unidad', 'is_active' => true]);
+        $serviceUnit = UnitOfMeasure::create(['code' => 'ZZ', 'name' => 'Servicio', 'is_active' => true]);
+
+        $physical = Product::create([
+            'sku' => 'LAP-01',
+            'name' => 'Laptop Corporativa',
+            'cost_price' => 2000.00,
+            'unit_of_measure_id' => $unit->id,
+            'item_type' => ItemType::Standard,
+            'is_active' => true,
+        ]);
+        $serviceProduct = Product::create([
+            'sku' => 'SRV-INST',
+            'name' => 'Servicio de Instalación',
+            'unit_of_measure_id' => $serviceUnit->id,
+            'item_type' => ItemType::Service,
+            'is_active' => true,
+        ]);
+
+        $wh1 = Warehouse::create(['name' => 'Central', 'code' => 'ALM-1', 'is_default' => true, 'is_active' => true]);
+        $wh2 = Warehouse::create(['name' => 'Sucursal', 'code' => 'ALM-2', 'is_default' => false, 'is_active' => true]);
+        $manager->disconnect();
+
+        // 1. Adjust, transfer and thresholds reject Service items with 422
+        $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$company->slug}/inventory/adjust", [
+                'product_id' => $serviceProduct->id,
+                'warehouse_id' => $wh1->id,
+                'type' => 'initial',
+                'quantity' => 5,
+            ])->assertStatus(422)
+            ->assertJsonValidationErrors(['product_id']);
+
+        $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$company->slug}/inventory/transfer", [
+                'product_id' => $serviceProduct->id,
+                'source_warehouse_id' => $wh1->id,
+                'destination_warehouse_id' => $wh2->id,
+                'quantity' => 2,
+            ])->assertStatus(422)
+            ->assertJsonValidationErrors(['product_id']);
+
+        $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$company->slug}/inventory/thresholds", [
+                'product_id' => $serviceProduct->id,
+                'warehouse_id' => $wh1->id,
+                'min_quantity' => 1,
+            ])->assertStatus(422)
+            ->assertJsonValidationErrors(['product_id']);
+
+        // 2. Inventory index excludes Service items, exposes currency & keeps global stats accurate during search
+        $index = $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->getJson("/app/{$company->slug}/inventory");
+
+        $index->assertOk()
+            ->assertJsonPath('company.currency.code', 'PEN')
+            ->assertJsonPath('stats.out_of_stock_count', 1);
+
+        expect(collect($index->json('stock_items'))->pluck('sku')->all())->toBe(['LAP-01']);
+
+        $filteredIndex = $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->getJson("/app/{$company->slug}/inventory?search=INEXISTENTE");
+
+        $filteredIndex->assertOk()
+            ->assertJsonPath('stats.out_of_stock_count', 1)
+            ->assertJsonCount(0, 'stock_items');
+    });
+
+    test('blocks deleting a warehouse referenced by a physical inventory count and reports can_delete properly', function () use (&$cleanupCompanies) {
+        $setup = createAdvancedInventoryCompany('wh-count-ref', $cleanupCompanies);
+        $company = $setup['company'];
+        $user = $setup['user'];
+
+        $manager = app(TenantConnectionManager::class);
+        $manager->connect($company);
+        $unit = UnitOfMeasure::create(['code' => 'NIU', 'name' => 'Unidad', 'is_active' => true]);
+        Product::create([
+            'sku' => 'PROD-CNT',
+            'name' => 'Producto Contado',
+            'unit_of_measure_id' => $unit->id,
+            'item_type' => ItemType::Standard,
+            'is_active' => true,
+        ]);
+        $whMain = Warehouse::create(['name' => 'Principal', 'code' => 'ALM-P', 'is_default' => true, 'is_active' => true]);
+        $whSecondary = Warehouse::create(['name' => 'Anexo', 'code' => 'ALM-X', 'is_default' => false, 'is_active' => true]);
+        $whClean = Warehouse::create(['name' => 'Limpio', 'code' => 'ALM-L', 'is_default' => false, 'is_active' => true]);
+        $manager->disconnect();
+
+        // Start a count on whSecondary (creates FK reference in inventory_counts without stock_movements)
+        $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$company->slug}/inventory/counts", [
+                'warehouse_id' => $whSecondary->id,
+            ])->assertCreated();
+
+        // Attempt to delete whSecondary -> 422 (no HTTP 500)
+        $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->deleteJson("/app/{$company->slug}/inventory/warehouses/{$whSecondary->id}")
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['warehouse']);
+
+        // Verify can_delete flags in index response
+        $index = $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->getJson("/app/{$company->slug}/inventory")
+            ->assertOk();
+
+        $warehousesById = collect($index->json('warehouses'))->keyBy('id');
+        expect($warehousesById[$whMain->id]['can_delete'])->toBeFalse()
+            ->and($warehousesById[$whSecondary->id]['can_delete'])->toBeFalse()
+            ->and($warehousesById[$whClean->id]['can_delete'])->toBeTrue();
+    });
 });

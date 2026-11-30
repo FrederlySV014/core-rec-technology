@@ -31,12 +31,12 @@ class StoreSalesQuoteRequest extends FormRequest
             'customer_id' => [
                 'nullable',
                 'integer',
-                Rule::exists(Customer::class, 'id'),
+                Rule::exists(Customer::class, 'id')->where(fn ($q) => $q->where('is_active', true)),
             ],
             'price_list_id' => [
                 'nullable',
                 'integer',
-                Rule::exists(PriceList::class, 'id'),
+                Rule::exists(PriceList::class, 'id')->where(fn ($q) => $q->where('is_active', true)),
             ],
             'valid_until' => ['nullable', 'date'],
             'discount_type' => ['nullable', Rule::enum(DiscountType::class)],
@@ -46,7 +46,7 @@ class StoreSalesQuoteRequest extends FormRequest
             'items.*.product_id' => [
                 'required',
                 'integer',
-                Rule::exists(Product::class, 'id'),
+                Rule::exists(Product::class, 'id')->where(fn ($q) => $q->where('is_active', true)),
             ],
             'items.*.quantity' => ['required', 'numeric', 'gt:0'],
             'items.*.unit_price' => ['nullable', 'numeric', 'gte:0'],

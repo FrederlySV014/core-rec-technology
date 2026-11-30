@@ -7,7 +7,11 @@ use App\Modules\Access\Models\PlatformRole;
 use App\Modules\Audit\Models\CentralAuditLog;
 use App\Modules\Companies\Enums\CompanyStatus;
 use App\Modules\Companies\Models\Company;
+use App\Modules\Companies\Models\CompanyLocation;
+use App\Modules\Identity\Enums\MembershipStatus;
 use App\Modules\Identity\Enums\UserStatus;
+use App\Modules\Identity\Models\Membership;
+use App\Modules\Licensing\Enums\BillingCycle;
 use App\Modules\Licensing\Enums\LicenseAdministrativeStatus;
 use App\Modules\Licensing\Enums\LicenseValidityStatus;
 use App\Modules\Licensing\Models\License;
@@ -304,6 +308,7 @@ describe('Platform License, Renewal & Modules Catalog Management (/platform/lice
         // Suspend license
         $this->patchJson("/platform/licenses/{$license->id}/status", [
             'administrative_status' => LicenseAdministrativeStatus::Suspended->value,
+            'reason' => 'Suspensión operativa por mora en factura B2B',
         ])->assertOk();
 
         expect($resolver->resolveEffectiveLicense($this->company)->validityStatus)->toBe(LicenseValidityStatus::None);
@@ -336,6 +341,7 @@ describe('Platform License, Renewal & Modules Catalog Management (/platform/lice
         // 3. Leaf module without active dependents (storefront_api) can be deactivated and reactivated
         $this->patchJson("/platform/modules/{$storefront->id}/status", [
             'status' => 'inactive',
+            'reason' => 'Mantenimiento programado de integraciones API',
         ])->assertOk();
 
         expect($storefront->fresh()->status)->toBe('inactive');
@@ -345,5 +351,299 @@ describe('Platform License, Renewal & Modules Catalog Management (/platform/lice
                 ->where('auditable_id', (string) $storefront->id)
                 ->exists()
         )->toBeTrue();
+    });
+
+    test('sanitizes inputs, normalizes license_key case-insensitively, and rejects invalid keys or pricing', function () {
+        $this->actingAs($this->manager)->withSession(['auth.2fa_passed' => true]);
+
+        // Invalid license key characters -> 422
+        $this->postJson('/platform/licenses', [
+            'company_id' => $this->company->id,
+            'license_key' => '@@!',
+            'plan_name' => 'Plan Seguro',
+            'starts_at' => '2026-01-01',
+            'expires_at' => '2026-12-31',
+            'max_users' => 5,
+            'max_branches' => 1,
+        ])->assertStatus(422)->assertJsonValidationErrors(['license_key']);
+
+        // Discount exceeding base price -> 422
+        $this->postJson('/platform/licenses', [
+            'company_id' => $this->company->id,
+            'plan_name' => 'Plan Descuento Inválido',
+            'billing_cycle' => 'monthly',
+            'currency_code' => 'PEN',
+            'price' => 100,
+            'discount_amount' => 150,
+            'starts_at' => '2026-01-01',
+            'expires_at' => '2026-12-31',
+            'max_users' => 5,
+            'max_branches' => 1,
+        ])->assertStatus(422)->assertJsonValidationErrors(['discount_amount']);
+
+        // Invalid currency -> 422
+        $this->postJson('/platform/licenses', [
+            'company_id' => $this->company->id,
+            'plan_name' => 'Plan Moneda Inválida',
+            'currency_code' => 'EUR',
+            'starts_at' => '2026-01-01',
+            'max_users' => 5,
+            'max_branches' => 1,
+        ])->assertStatus(422)->assertJsonValidationErrors(['currency_code']);
+
+        // Valid creation with XSS tags and lowercase license_key + one_time cycle
+        $created = $this->postJson('/platform/licenses', [
+            'company_id' => $this->company->id,
+            'license_key' => '  rec-custom-2026  ',
+            'plan_name' => '<b>Plan</b>   Perpetuo  ',
+            'billing_cycle' => BillingCycle::OneTime->value,
+            'currency_code' => 'usd',
+            'price' => 2500,
+            'discount_amount' => 250,
+            'starts_at' => '2026-01-01',
+            'max_users' => 10,
+            'max_branches' => 2,
+            'notes' => '<script>alert(1)</script>Contrato corporativo',
+        ]);
+        $created->assertCreated();
+
+        $license = License::where('company_id', $this->company->id)->firstOrFail();
+        expect($license->license_key)->toBe('REC-CUSTOM-2026');
+        expect($license->plan_name)->toBe('Plan Perpetuo');
+        expect($license->billing_cycle)->toBe(BillingCycle::OneTime);
+        expect($license->currency_code)->toBe('USD');
+        expect($license->mrrEquivalent())->toBe(0.0);
+        expect($license->notes)->toBe('alert(1)Contrato corporativo');
+
+        // Case-insensitive duplicate key check catches before SQL unique error -> 422
+        $otherCompany = Company::create([
+            'legal_name' => 'Otra Empresa SAC',
+            'country_code' => 'PE',
+            'tax_id_type' => 'RUC',
+            'tax_id' => '20601112224',
+            'slug' => 'otra-empresa-lic',
+            'contact_email' => 'otra@example.com',
+            'administrative_status' => CompanyStatus::Active,
+        ]);
+
+        $this->postJson('/platform/licenses', [
+            'company_id' => $otherCompany->id,
+            'license_key' => 'rec-custom-2026',
+            'plan_name' => 'Plan Duplicado',
+            'starts_at' => '2026-01-01',
+            'max_users' => 5,
+            'max_branches' => 1,
+        ])->assertStatus(422)->assertJsonValidationErrors(['license_key']);
+
+        // Renew discount > price -> 422, and update discount > price -> 422
+        $this->postJson('/platform/licenses/renew', [
+            'company_id' => $this->company->id,
+            'price' => 200,
+            'discount_amount' => 300,
+        ])->assertStatus(422)->assertJsonValidationErrors(['discount_amount']);
+
+        $this->putJson("/platform/licenses/{$license->id}", [
+            'plan_name' => 'Plan Editado',
+            'price' => 500,
+            'discount_amount' => 600,
+            'starts_at' => '2026-01-01',
+            'grace_period_days' => 0,
+            'max_users' => 10,
+            'max_branches' => 2,
+        ])->assertStatus(422)->assertJsonValidationErrors(['discount_amount']);
+    });
+
+    test('enforces lifecycle invariants: cancelled companies, cancelled licenses, reason & key confirmation', function () {
+        $this->actingAs($this->manager)->withSession(['auth.2fa_passed' => true]);
+
+        $cancelledCompany = Company::create([
+            'legal_name' => 'Empresa Cancelada SAC',
+            'country_code' => 'PE',
+            'tax_id_type' => 'RUC',
+            'tax_id' => '20607778885',
+            'slug' => 'empresa-cancelada-lic',
+            'contact_email' => 'cancel@example.com',
+            'administrative_status' => CompanyStatus::Cancelled,
+        ]);
+
+        $this->postJson('/platform/licenses', [
+            'company_id' => $cancelledCompany->id,
+            'plan_name' => 'Plan Bloqueado',
+            'starts_at' => '2026-01-01',
+            'max_users' => 5,
+            'max_branches' => 1,
+        ])->assertStatus(422)->assertJsonValidationErrors(['company_id']);
+
+        $license = License::create([
+            'company_id' => $this->company->id,
+            'license_key' => 'REC-LIFE-001',
+            'plan_name' => 'Plan Ciclo Vida',
+            'administrative_status' => LicenseAdministrativeStatus::Active,
+            'starts_at' => now()->subMonth(),
+            'expires_at' => now()->addMonths(6),
+            'grace_period_days' => 5,
+            'max_users' => 10,
+            'max_branches' => 2,
+        ]);
+
+        // Suspending without reason -> 422
+        $this->patchJson("/platform/licenses/{$license->id}/status", [
+            'administrative_status' => LicenseAdministrativeStatus::Suspended->value,
+        ])->assertStatus(422)->assertJsonValidationErrors(['reason']);
+
+        // Cancelling without confirm_license_key -> 422
+        $this->patchJson("/platform/licenses/{$license->id}/status", [
+            'administrative_status' => LicenseAdministrativeStatus::Cancelled->value,
+            'reason' => 'Rescisión formal de contrato comercial',
+            'confirm_license_key' => 'WRONG-KEY',
+        ])->assertStatus(422)->assertJsonValidationErrors(['confirm_license_key']);
+
+        // Cancelling with exact key + reason -> 200
+        $this->patchJson("/platform/licenses/{$license->id}/status", [
+            'administrative_status' => LicenseAdministrativeStatus::Cancelled->value,
+            'reason' => 'Rescisión formal de contrato comercial',
+            'confirm_license_key' => 'rec-life-001',
+        ])->assertOk();
+
+        expect($license->fresh()->administrative_status)->toBe(LicenseAdministrativeStatus::Cancelled);
+
+        // Editing a cancelled license -> 422
+        $this->putJson("/platform/licenses/{$license->id}", [
+            'plan_name' => 'Intento Edición',
+            'starts_at' => now()->subMonth()->toDateString(),
+            'grace_period_days' => 5,
+            'max_users' => 10,
+            'max_branches' => 2,
+        ])->assertStatus(422)->assertJsonValidationErrors(['plan_name']);
+
+        // Reactivating a cancelled license -> 422
+        $this->patchJson("/platform/licenses/{$license->id}/status", [
+            'administrative_status' => LicenseAdministrativeStatus::Active->value,
+        ])->assertStatus(422)->assertJsonValidationErrors(['administrative_status']);
+    });
+
+    test('prevents lowering max_users or max_branches below active company usage', function () {
+        $this->actingAs($this->manager)->withSession(['auth.2fa_passed' => true]);
+
+        // 3 active members
+        for ($i = 0; $i < 3; $i++) {
+            $member = User::factory()->create(['status' => UserStatus::Active]);
+            Membership::create([
+                'user_id' => $member->id,
+                'company_id' => $this->company->id,
+                'status' => MembershipStatus::Active,
+                'is_owner' => $i === 0,
+            ]);
+        }
+
+        // 2 active locations
+        for ($j = 1; $j <= 2; $j++) {
+            CompanyLocation::create([
+                'company_id' => $this->company->id,
+                'name' => "Sede {$j}",
+                'is_primary' => $j === 1,
+                'address' => "Av. Principal {$j}00, Lima",
+                'is_active' => true,
+            ]);
+        }
+
+        // Issue below 3 seats -> 422
+        $this->postJson('/platform/licenses', [
+            'company_id' => $this->company->id,
+            'plan_name' => 'Plan Insuficiente',
+            'starts_at' => now()->toDateString(),
+            'max_users' => 2,
+            'max_branches' => 3,
+        ])->assertStatus(422)->assertJsonValidationErrors(['max_users']);
+
+        // Issue below 2 active branches -> 422
+        $this->postJson('/platform/licenses', [
+            'company_id' => $this->company->id,
+            'plan_name' => 'Plan Sedes Insuficientes',
+            'starts_at' => now()->toDateString(),
+            'max_users' => 5,
+            'max_branches' => 1,
+        ])->assertStatus(422)->assertJsonValidationErrors(['max_branches']);
+
+        // Valid issue with 5 users & 3 branches
+        $this->postJson('/platform/licenses', [
+            'company_id' => $this->company->id,
+            'plan_name' => 'Plan Válido',
+            'starts_at' => now()->toDateString(),
+            'max_users' => 5,
+            'max_branches' => 3,
+        ])->assertCreated();
+
+        $license = License::where('company_id', $this->company->id)->firstOrFail();
+
+        // Downgrading below active seats on update -> 422
+        $this->putJson("/platform/licenses/{$license->id}", [
+            'plan_name' => 'Plan Recortado',
+            'starts_at' => now()->toDateString(),
+            'grace_period_days' => 5,
+            'max_users' => 2,
+            'max_branches' => 2,
+        ])->assertStatus(422)->assertJsonValidationErrors(['max_users']);
+    });
+
+    test('updates commercial module metadata with sanitization and tracks global KPI stats under filters', function () {
+        $this->actingAs($this->manager)->withSession(['auth.2fa_passed' => true]);
+
+        $inventory = Module::where('slug', 'inventory')->firstOrFail();
+
+        $updateMod = $this->putJson("/platform/modules/{$inventory->id}", [
+            'name' => '<b>Inventarios</b> y Almacenes  ',
+            'description' => '<p>Control de kardex y multialmacén</p>',
+        ]);
+        $updateMod->assertOk();
+        $inventory->refresh();
+        expect($inventory->name)->toBe('Inventarios y Almacenes');
+        expect($inventory->description)->toBe('Control de kardex y multialmacén');
+        expect($inventory->slug)->toBe('inventory');
+
+        expect(
+            CentralAuditLog::where('action', 'platform.module.updated')
+                ->where('auditable_id', (string) $inventory->id)
+                ->exists()
+        )->toBeTrue();
+
+        // Expiring soon license (expires in 10 days)
+        License::create([
+            'company_id' => $this->company->id,
+            'license_key' => 'REC-SOON-2026',
+            'plan_name' => 'Plan Por Vencer',
+            'administrative_status' => LicenseAdministrativeStatus::Active,
+            'starts_at' => now()->subDays(20),
+            'expires_at' => now()->addDays(10),
+            'grace_period_days' => 5,
+            'max_users' => 10,
+            'max_branches' => 2,
+        ]);
+
+        // Uncovered company without any license
+        Company::create([
+            'legal_name' => 'Empresa Sin Licencia SAC',
+            'country_code' => 'PE',
+            'tax_id_type' => 'RUC',
+            'tax_id' => '20603334449',
+            'slug' => 'empresa-sin-licencia',
+            'contact_email' => 'sinlic@example.com',
+            'administrative_status' => CompanyStatus::Active,
+        ]);
+
+        // Query with search filter matching nothing -> stats still reflect global counts
+        $filtered = $this->getJson('/platform/licenses?search=NOEXISTE123');
+        $filtered->assertOk();
+        expect($filtered->json('licenses'))->toHaveCount(0);
+        expect($filtered->json('stats.total_licenses'))->toBe(1);
+        expect($filtered->json('stats.active_licenses'))->toBe(1);
+        expect($filtered->json('stats.expiring_soon_licenses'))->toBe(1);
+        expect($filtered->json('stats.companies_without_active_license'))->toBe(1);
+
+        // Filter expiring_soon returns the expiring license
+        $expiringRes = $this->getJson('/platform/licenses?validity_status=expiring_soon');
+        $expiringRes->assertOk();
+        expect($expiringRes->json('licenses'))->toHaveCount(1);
+        expect($expiringRes->json('licenses.0.is_expiring_soon'))->toBeTrue();
     });
 });

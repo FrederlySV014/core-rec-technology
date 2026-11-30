@@ -26,7 +26,7 @@ class InventoryCountController extends Controller
     public function show(Request $request, Company $company, int|string $count): JsonResponse
     {
         /** @var InventoryCount $inventoryCount */
-        $inventoryCount = InventoryCount::with(['warehouse', 'items.product.unitOfMeasure'])
+        $inventoryCount = InventoryCount::with(['warehouse', 'creator', 'completer', 'items.product.unitOfMeasure'])
             ->findOrFail((int) $count);
 
         return response()->json([
@@ -157,6 +157,14 @@ class InventoryCountController extends Controller
             'status' => $count->status->value,
             'status_label' => $count->status->label(),
             'notes' => $count->notes,
+            'creator' => $count->creator ? [
+                'id' => $count->creator->id,
+                'name' => $count->creator->name,
+            ] : null,
+            'completer' => $count->completer ? [
+                'id' => $count->completer->id,
+                'name' => $count->completer->name,
+            ] : null,
             'completed_at' => $count->completed_at?->toIso8601String(),
             'created_at' => $count->created_at?->toIso8601String(),
             'items' => $count->items->map(fn (InventoryCountItem $item) => [

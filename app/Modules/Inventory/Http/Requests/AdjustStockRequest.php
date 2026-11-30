@@ -7,6 +7,7 @@ use App\Modules\Inventory\Enums\StockMovementType;
 use App\Modules\Inventory\Models\Warehouse;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\Validator;
 
 class AdjustStockRequest extends FormRequest
 {
@@ -62,5 +63,25 @@ class AdjustStockRequest extends FormRequest
             'quantity.required' => 'La cantidad es obligatoria.',
             'quantity.min' => 'La cantidad debe ser mayor a cero.',
         ];
+    }
+
+    /**
+     * Reject physical stock adjustments for intangible service products.
+     */
+    public function withValidator(Validator $validator): void
+    {
+        $validator->after(function (Validator $validator): void {
+            if ($validator->errors()->has('product_id')) {
+                return;
+            }
+
+            $product = Product::find((int) $this->input('product_id'));
+            if ($product !== null && ! $product->item_type->isPhysical()) {
+                $validator->errors()->add(
+                    'product_id',
+                    'Los servicios intangibles no gestionan stock físico ni Kardex.'
+                );
+            }
+        });
     }
 }

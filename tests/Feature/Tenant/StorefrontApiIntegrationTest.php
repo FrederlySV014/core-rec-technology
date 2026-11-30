@@ -6,8 +6,12 @@ use App\Modules\Access\Models\CompanyRole;
 use App\Modules\Access\Models\Permission;
 use App\Modules\Access\Services\RoleTemplateSyncService;
 use App\Modules\Catalog\Enums\ItemType;
+use App\Modules\Catalog\Models\Brand;
+use App\Modules\Catalog\Models\Category;
 use App\Modules\Catalog\Models\PriceList;
 use App\Modules\Catalog\Models\Product;
+use App\Modules\Catalog\Models\ProductImage;
+use App\Modules\Catalog\Models\ProductPresentation;
 use App\Modules\Catalog\Models\ProductPrice;
 use App\Modules\Catalog\Models\UnitOfMeasure;
 use App\Modules\Companies\Enums\CompanyStatus;
@@ -15,6 +19,7 @@ use App\Modules\Companies\Models\Company;
 use App\Modules\Identity\Enums\MembershipStatus;
 use App\Modules\Identity\Enums\UserStatus;
 use App\Modules\Identity\Models\Membership;
+use App\Modules\Inventory\Enums\StockMovementType;
 use App\Modules\Inventory\Models\ProductStock;
 use App\Modules\Inventory\Models\Warehouse;
 use App\Modules\Inventory\Services\InventoryStockService;
@@ -149,11 +154,11 @@ describe('Storefront REST API & Cross-Module Integration (Phase 25)', function (
         $manager->disconnect();
 
         // 1. Receive stock via Purchases module (10 units)
-        $sup = $this->actingAs($user)->withSession(['company_2fa_verified_at' => now()->timestamp])
+        $sup = $this->actingAs($user)->withSession(['auth.2fa_passed' => true])
             ->postJson("/app/{$company->slug}/purchases/suppliers", ['document_type' => 'ruc', 'name' => 'Importadora Audio S.A.C.'])
             ->assertCreated();
 
-        $po = $this->actingAs($user)->withSession(['company_2fa_verified_at' => now()->timestamp])
+        $po = $this->actingAs($user)->withSession(['auth.2fa_passed' => true])
             ->postJson("/app/{$company->slug}/purchases/orders", [
                 'supplier_id' => $sup->json('supplier.id'),
                 'warehouse_id' => $warehouse->id,
@@ -163,17 +168,17 @@ describe('Storefront REST API & Cross-Module Integration (Phase 25)', function (
         $poId = $po->json('order.id');
         $poItemId = $po->json('order.items.0.id');
 
-        $this->actingAs($user)->withSession(['company_2fa_verified_at' => now()->timestamp])
+        $this->actingAs($user)->withSession(['auth.2fa_passed' => true])
             ->postJson("/app/{$company->slug}/purchases/orders/{$poId}/approve")
             ->assertOk();
 
-        $this->actingAs($user)->withSession(['company_2fa_verified_at' => now()->timestamp])
+        $this->actingAs($user)->withSession(['auth.2fa_passed' => true])
             ->postJson("/app/{$company->slug}/purchases/orders/{$poId}/receipts", [
                 'items' => [['purchase_order_item_id' => $poItemId, 'received_quantity' => 10]],
             ])->assertCreated();
 
         // 2. Generate Storefront API Key
-        $keyResp = $this->actingAs($user)->withSession(['company_2fa_verified_at' => now()->timestamp])
+        $keyResp = $this->actingAs($user)->withSession(['auth.2fa_passed' => true])
             ->postJson("/app/{$company->slug}/integrations/storefront/keys", [
                 'name' => 'Tienda Externa Principal',
                 'default_warehouse_id' => $warehouse->id,
@@ -230,7 +235,7 @@ describe('Storefront REST API & Cross-Module Integration (Phase 25)', function (
             ->assertJsonPath('data.0.available_stock', 8);
 
         // 6. Issue electronic Boleta (03) for the online order
-        $this->actingAs($user)->withSession(['company_2fa_verified_at' => now()->timestamp])
+        $this->actingAs($user)->withSession(['auth.2fa_passed' => true])
             ->postJson("/app/{$company->slug}/billing/orders/{$salesOrderId}/issue", [
                 'document_type' => '03',
             ])->assertCreated()
@@ -260,13 +265,14 @@ describe('Storefront REST API & Cross-Module Integration (Phase 25)', function (
         $user = $setup['user'];
         $license = $setup['license'];
 
-        $keyResp = $this->actingAs($user)->withSession(['company_2fa_verified_at' => now()->timestamp])
+        $keyResp = $this->actingAs($user)->withSession(['auth.2fa_passed' => true])
             ->postJson("/app/{$company->slug}/integrations/storefront/keys", ['name' => 'Key Grace'])
             ->assertCreated();
         $token = $keyResp->json('plain_token');
 
         // Put license in grace period
         $license->update([
+            'starts_at' => now()->subDays(10),
             'expires_at' => now()->subDays(2),
             'grace_period_days' => 10,
         ]);
@@ -287,5 +293,143 @@ describe('Storefront REST API & Cross-Module Integration (Phase 25)', function (
         $syncResult = app(RoleTemplateSyncService::class)->sync($company);
         expect($syncResult['roles_synced'])->toBeGreaterThanOrEqual(1)
             ->and($role->fresh()->permissions()->where('slug', 'storefront.api.manage')->exists())->toBeTrue();
+    });
+
+    test('exposes images, presentations, category tree, brands, pagination, service availability, and key rotation', function () use (&$cleanupCompanies) {
+        Storage::fake('public');
+
+        $setup = createStorefrontTestCompany('catalog-sync', $cleanupCompanies);
+        $company = $setup['company'];
+        $user = $setup['user'];
+
+        $manager = app(TenantConnectionManager::class);
+        $manager->connect($company);
+
+        $parentCat = Category::create(['name' => 'Tecnología', 'sort_order' => 1, 'is_active' => true]);
+        $childCat = Category::create(['name' => 'Accesorios', 'parent_id' => $parentCat->id, 'sort_order' => 1, 'is_active' => true]);
+        $brand = Brand::create(['name' => 'Sony', 'slug' => 'sony', 'is_active' => true]);
+
+        $unit = UnitOfMeasure::create(['code' => 'NIU', 'name' => 'Unidad', 'is_active' => true]);
+        $packUnit = UnitOfMeasure::create(['code' => 'BX', 'name' => 'Caja', 'is_active' => true]);
+        $priceList = PriceList::create(['name' => 'Web PEN', 'code' => 'WEB', 'currency_code' => 'PEN', 'is_default' => true, 'is_active' => true]);
+        $inactiveWarehouse = Warehouse::create(['name' => 'Inactivo', 'code' => 'ALM-INA', 'is_default' => false, 'is_active' => false]);
+        $warehouse = Warehouse::create(['name' => 'Web Central', 'code' => 'ALM-WEB', 'is_default' => true, 'is_active' => true]);
+
+        $product = Product::create([
+            'sku' => 'CAM-SONY',
+            'name' => 'Cámara Mirrorless',
+            'category_id' => $childCat->id,
+            'brand_id' => $brand->id,
+            'unit_of_measure_id' => $unit->id,
+            'item_type' => ItemType::Standard,
+            'is_active' => true,
+        ]);
+        ProductPrice::create(['product_id' => $product->id, 'price_list_id' => $priceList->id, 'min_quantity' => 1, 'unit_price' => 2500.00]);
+        ProductImage::create(['product_id' => $product->id, 'file_path' => 'products/cam.jpg', 'file_name' => 'cam.jpg', 'is_primary' => true, 'sort_order' => 1]);
+        ProductPresentation::create(['product_id' => $product->id, 'unit_of_measure_id' => $packUnit->id, 'name' => 'Kit 2 Unidades', 'conversion_factor' => 2, 'unit_price' => 4800.00, 'is_active' => true]);
+        app(InventoryStockService::class)->recordMovement($product, $warehouse, StockMovementType::Initial, 5.0, $user);
+
+        // Digital/service item (0 physical stock, should still appear with in_stock=1)
+        $service = Product::create([
+            'sku' => 'SRV-SETUP',
+            'name' => 'Configuración Remota',
+            'category_id' => $childCat->id,
+            'unit_of_measure_id' => $unit->id,
+            'item_type' => ItemType::Service,
+            'is_active' => true,
+        ]);
+        ProductPrice::create(['product_id' => $service->id, 'price_list_id' => $priceList->id, 'min_quantity' => 1, 'unit_price' => 99.00]);
+        $manager->disconnect();
+
+        // Inactive warehouse rejected on key creation
+        $this->actingAs($user)
+            ->withSession(['auth.2fa_passed' => true])
+            ->postJson("/app/{$company->slug}/integrations/storefront/keys", [
+                'name' => 'Bad Wh Key',
+                'default_warehouse_id' => $inactiveWarehouse->id,
+            ])->assertStatus(422)
+            ->assertJsonValidationErrors(['default_warehouse_id']);
+
+        $keyResp = $this->actingAs($user)
+            ->withSession(['auth.2fa_passed' => true])
+            ->postJson("/app/{$company->slug}/integrations/storefront/keys", [
+                'name' => 'Tienda Omnicanal',
+                'default_warehouse_id' => $warehouse->id,
+                'default_price_list_id' => $priceList->id,
+            ])->assertCreated();
+
+        $keyId = $keyResp->json('api_key.id');
+        $oldToken = $keyResp->json('plain_token');
+
+        // Products listing with in_stock=1 returns both physical stocked item + service, with images & presentations
+        $prodList = $this->withToken($oldToken)
+            ->getJson("/api/v1/storefront/products?in_stock=1&brand_id={$brand->id}")
+            ->assertOk()
+            ->assertJsonPath('count', 1)
+            ->assertJsonPath('data.0.sku', 'CAM-SONY')
+            ->assertJsonPath('data.0.currency_code', 'PEN')
+            ->assertJsonPath('data.0.brand.slug', 'sony')
+            ->assertJsonCount(1, 'data.0.images')
+            ->assertJsonCount(1, 'data.0.presentations');
+
+        expect($prodList->json('data.0.primary_image_url'))->toContain('products/cam.jpg');
+
+        // Pagination works and in_stock=1 includes ItemType::Service
+        $this->withToken($oldToken)
+            ->getJson('/api/v1/storefront/products?in_stock=1&per_page=1&page=1')
+            ->assertOk()
+            ->assertJsonPath('count', 1)
+            ->assertJsonPath('meta.total', 2)
+            ->assertJsonPath('meta.last_page', 2);
+
+        // Categories tree & brands endpoints
+        $this->withToken($oldToken)
+            ->getJson('/api/v1/storefront/categories')
+            ->assertOk()
+            ->assertJsonPath('data.0.name', 'Tecnología')
+            ->assertJsonPath('data.0.children.0.name', 'Accesorios')
+            ->assertJsonPath('data.0.children.0.products_count', 2);
+
+        $this->withToken($oldToken)
+            ->getJson('/api/v1/storefront/brands')
+            ->assertOk()
+            ->assertJsonPath('data.0.name', 'Sony')
+            ->assertJsonPath('data.0.products_count', 1);
+
+        // Key rotation invalidates old token and activates new token
+        $rotateResp = $this->actingAs($user)
+            ->withSession(['auth.2fa_passed' => true])
+            ->postJson("/app/{$company->slug}/integrations/storefront/keys/{$keyId}/rotate")
+            ->assertOk();
+
+        $newToken = $rotateResp->json('plain_token');
+        expect($newToken)->not->toBe($oldToken);
+
+        $this->withToken($oldToken)->getJson('/api/v1/storefront/products')->assertStatus(401);
+        $this->withToken($newToken)->getJson('/api/v1/storefront/products/CAM-SONY')
+            ->assertOk()
+            ->assertJsonPath('data.sku', 'CAM-SONY')
+            ->assertJsonCount(1, 'data.images');
+
+        // Store an order and verify admin index shows online_orders + enriched showOrder API
+        $this->withToken($newToken)->postJson('/api/v1/storefront/orders', [
+            'external_reference' => 'WEB-ROT-001',
+            'customer' => ['name' => 'Carlos Ruiz', 'document_type' => 'dni', 'document_number' => '44556677'],
+            'items' => [['sku' => 'CAM-SONY', 'quantity' => 1]],
+        ])->assertCreated();
+
+        $this->withToken($newToken)
+            ->getJson('/api/v1/storefront/orders/WEB-ROT-001')
+            ->assertOk()
+            ->assertJsonPath('data.items.0.sku', 'CAM-SONY')
+            ->assertJsonPath('data.customer.name', 'Carlos Ruiz');
+
+        $this->actingAs($user)
+            ->withSession(['auth.2fa_passed' => true])
+            ->getJson("/app/{$company->slug}/integrations/storefront")
+            ->assertOk()
+            ->assertJsonPath('company.currency.code', 'PEN')
+            ->assertJsonPath('stats.online_orders_count', 1)
+            ->assertJsonPath('online_orders.0.external_reference', 'WEB-ROT-001');
     });
 });

@@ -8,10 +8,12 @@ use App\Modules\Catalog\Models\Brand;
 use App\Modules\Catalog\Models\Category;
 use App\Modules\Catalog\Models\PriceList;
 use App\Modules\Catalog\Models\Product;
+use App\Modules\Catalog\Models\ProductPresentation;
 use App\Modules\Catalog\Models\UnitOfMeasure;
 use App\Modules\Catalog\Services\CatalogNormalizer;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\Validator;
 
 class UpdateProductRequest extends FormRequest
 {
@@ -42,6 +44,26 @@ class UpdateProductRequest extends FormRequest
         }
         if ($this->has('cost_price') && ($this->cost_price === '' || $this->cost_price === 'null')) {
             $this->merge(['cost_price' => null]);
+        }
+
+        $presentations = $this->input('presentations');
+        if (is_array($presentations)) {
+            $normalizedPresentations = [];
+            foreach ($presentations as $pres) {
+                if (! is_array($pres)) {
+                    continue;
+                }
+                if (array_key_exists('barcode', $pres)) {
+                    $pres['barcode'] = CatalogNormalizer::normalizeBarcode(
+                        is_scalar($pres['barcode']) ? (string) $pres['barcode'] : null
+                    );
+                }
+                if (array_key_exists('unit_price', $pres) && ($pres['unit_price'] === '' || $pres['unit_price'] === 'null')) {
+                    $pres['unit_price'] = null;
+                }
+                $normalizedPresentations[] = $pres;
+            }
+            $this->merge(['presentations' => $normalizedPresentations]);
         }
     }
 
@@ -134,6 +156,84 @@ class UpdateProductRequest extends FormRequest
             'prices.*.min_quantity' => ['required_with:prices', 'numeric', 'min:0.0001'],
             'prices.*.unit_price' => ['required_with:prices', 'numeric', 'min:0'],
         ];
+    }
+
+    /**
+     * Configure the validator instance to detect duplicate (price_list_id, min_quantity) tiers and presentation barcodes.
+     */
+    public function withValidator(Validator $validator): void
+    {
+        $validator->after(function (Validator $v): void {
+            $prices = $this->input('prices');
+            if (is_array($prices)) {
+                $seen = [];
+                foreach ($prices as $entry) {
+                    if (! is_array($entry) || empty($entry['price_list_id']) || ! isset($entry['min_quantity']) || ! is_numeric($entry['min_quantity'])) {
+                        continue;
+                    }
+
+                    $key = ((int) $entry['price_list_id']).':'.number_format((float) $entry['min_quantity'], 4, '.', '');
+                    if (isset($seen[$key])) {
+                        $v->errors()->add('prices', 'Existen escalas de precio duplicadas para la misma lista y cantidad mínima.');
+
+                        return;
+                    }
+
+                    $seen[$key] = true;
+                }
+            }
+
+            $presentations = $this->input('presentations');
+            if (! is_array($presentations)) {
+                return;
+            }
+
+            $productParam = $this->route('product');
+            $currentProductId = $productParam instanceof Product
+                ? $productParam->id
+                : (is_numeric($productParam) ? (int) $productParam : null);
+
+            $mainBarcode = $this->input('barcode');
+            $seenBarcodes = [];
+            $presBarcodes = [];
+
+            foreach ($presentations as $pres) {
+                if (! is_array($pres) || empty($pres['barcode']) || ! is_string($pres['barcode'])) {
+                    continue;
+                }
+                $bc = trim($pres['barcode']);
+                if ($bc === '') {
+                    continue;
+                }
+                if (is_string($mainBarcode) && $mainBarcode !== '' && strcasecmp($bc, $mainBarcode) === 0) {
+                    $v->errors()->add('presentations', "El código de barras '{$bc}' de una presentación coincide con el código principal del producto.");
+
+                    return;
+                }
+                $lower = mb_strtolower($bc);
+                if (isset($seenBarcodes[$lower])) {
+                    $v->errors()->add('presentations', "El código de barras '{$bc}' está repetido entre las presentaciones.");
+
+                    return;
+                }
+                $seenBarcodes[$lower] = true;
+                $presBarcodes[] = $bc;
+            }
+
+            if ($presBarcodes !== []) {
+                $existsInOtherProduct = Product::whereIn('barcode', $presBarcodes)
+                    ->when($currentProductId !== null, fn ($q) => $q->where('id', '!=', $currentProductId))
+                    ->exists();
+
+                $existsInOtherPres = ProductPresentation::whereIn('barcode', $presBarcodes)
+                    ->when($currentProductId !== null, fn ($q) => $q->where('product_id', '!=', $currentProductId))
+                    ->exists();
+
+                if ($existsInOtherProduct || $existsInOtherPres) {
+                    $v->errors()->add('presentations', 'Uno de los códigos de barras de presentación ya pertenece a otro producto o empaque.');
+                }
+            }
+        });
     }
 
     /**

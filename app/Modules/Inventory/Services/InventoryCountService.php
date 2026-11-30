@@ -40,7 +40,7 @@ class InventoryCountService
             ]);
         }
 
-        return DB::transaction(function () use ($warehouse, $actor, $productIds, $notes) {
+        return DB::connection('tenant')->transaction(function () use ($warehouse, $actor, $productIds, $notes) {
             $productsQuery = Product::query()
                 ->where('is_active', true)
                 ->where('item_type', ItemType::Standard->value)
@@ -86,7 +86,7 @@ class InventoryCountService
                 ]);
             }
 
-            return $count->load(['warehouse', 'items.product.unitOfMeasure']);
+            return $count->load(['warehouse', 'creator', 'completer', 'items.product.unitOfMeasure']);
         });
     }
 
@@ -105,7 +105,7 @@ class InventoryCountService
             ]);
         }
 
-        return DB::transaction(function () use ($count, $itemsData) {
+        return DB::connection('tenant')->transaction(function () use ($count, $itemsData) {
             /** @var InventoryCount $lockedCount */
             $lockedCount = InventoryCount::where('id', $count->id)->lockForUpdate()->firstOrFail();
 
@@ -139,7 +139,7 @@ class InventoryCountService
                 ]);
             }
 
-            return $lockedCount->load(['warehouse', 'items.product.unitOfMeasure']);
+            return $lockedCount->load(['warehouse', 'creator', 'completer', 'items.product.unitOfMeasure']);
         });
     }
 
@@ -150,7 +150,7 @@ class InventoryCountService
      */
     public function completeCount(InventoryCount $count, ?User $actor = null): InventoryCount
     {
-        return DB::transaction(function () use ($count, $actor) {
+        return DB::connection('tenant')->transaction(function () use ($count, $actor) {
             /** @var InventoryCount $lockedCount */
             $lockedCount = InventoryCount::with(['warehouse', 'items.product'])
                 ->where('id', $count->id)
@@ -212,7 +212,7 @@ class InventoryCountService
                 'completed_at' => now(),
             ]);
 
-            return $lockedCount->load(['warehouse', 'items.product.unitOfMeasure']);
+            return $lockedCount->load(['warehouse', 'creator', 'completer', 'items.product.unitOfMeasure']);
         });
     }
 
@@ -223,7 +223,7 @@ class InventoryCountService
      */
     public function cancelCount(InventoryCount $count): InventoryCount
     {
-        return DB::transaction(function () use ($count) {
+        return DB::connection('tenant')->transaction(function () use ($count) {
             /** @var InventoryCount $lockedCount */
             $lockedCount = InventoryCount::where('id', $count->id)->lockForUpdate()->firstOrFail();
 
@@ -237,7 +237,7 @@ class InventoryCountService
                 'status' => InventoryCountStatus::Cancelled,
             ]);
 
-            return $lockedCount->load(['warehouse', 'items.product.unitOfMeasure']);
+            return $lockedCount->load(['warehouse', 'creator', 'completer', 'items.product.unitOfMeasure']);
         });
     }
 

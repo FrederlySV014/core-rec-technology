@@ -9,6 +9,8 @@ use App\Modules\Access\Models\CompanyRole;
 use App\Modules\Access\Models\Permission;
 use App\Modules\Access\Services\CompanyRoleService;
 use App\Modules\Companies\Models\Company;
+use App\Modules\Companies\Support\InputSanitizer;
+use App\Modules\Licensing\Enums\LicenseValidityStatus;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -29,6 +31,9 @@ class CompanyRoleController extends Controller
         /** @var CompanyContext $context */
         $context = $request->attributes->get('company_context');
         $company = $context->company;
+        $enabledModules = $context->enabledModuleSlugs;
+        $actorPermissions = $context->effectivePermissionSlugs;
+        $isOwner = (bool) $context->membership->is_owner;
 
         $roles = $this->roleService->listRoles($company)->map(fn (CompanyRole $r) => [
             'id' => $r->id,
@@ -48,18 +53,37 @@ class CompanyRoleController extends Controller
             ->with('module')
             ->orderBy('name')
             ->get()
-            ->map(fn ($p) => [
-                'id' => $p->id,
-                'name' => $p->name,
-                'slug' => $p->slug,
-                'description' => $p->description,
-                'module_name' => $p->module->name ?? 'Núcleo Comercial',
-            ]);
+            ->map(function (Permission $p) use ($enabledModules, $actorPermissions, $isOwner): array {
+                $module = $p->module;
+                $moduleSlug = $module !== null ? $module->slug : 'core_commercial';
+                $isModuleEnabled = $module === null || in_array($moduleSlug, $enabledModules, true);
+                $canDelegate = in_array($p->slug, $actorPermissions, true)
+                    && ($p->slug !== 'commercial.ownership.transfer' || $isOwner);
+
+                return [
+                    'id' => $p->id,
+                    'name' => $p->name,
+                    'slug' => $p->slug,
+                    'description' => $p->description,
+                    'module_slug' => $moduleSlug,
+                    'module_name' => $module !== null ? $module->name : 'Núcleo Comercial',
+                    'is_module_enabled' => $isModuleEnabled,
+                    'can_delegate' => $canDelegate,
+                ];
+            });
+
+        $permissions = [
+            'can_create' => $context->hasPermission('commercial.roles.create'),
+            'can_update' => $context->hasPermission('commercial.roles.update'),
+            'can_delete' => $context->hasPermission('commercial.roles.delete'),
+            'is_expired' => $context->effectiveLicense->validityStatus === LicenseValidityStatus::Expired,
+        ];
 
         if ($request->wantsJson()) {
             return response()->json([
                 'roles' => $roles,
                 'availablePermissions' => $availablePermissions,
+                'permissions' => $permissions,
             ]);
         }
 
@@ -70,6 +94,7 @@ class CompanyRoleController extends Controller
             ],
             'roles' => $roles,
             'availablePermissions' => $availablePermissions,
+            'permissions' => $permissions,
         ]);
     }
 
@@ -90,11 +115,16 @@ class CompanyRoleController extends Controller
             'permission_ids.*' => ['integer', 'exists:permissions,id'],
         ]);
 
+        $name = InputSanitizer::cleanText($validated['name']) ?? $validated['name'];
+        $description = isset($validated['description']) && is_string($validated['description'])
+            ? InputSanitizer::cleanText($validated['description'])
+            : null;
+
         $role = $this->roleService->createRole(
             company: $company,
-            name: $validated['name'],
-            slug: $validated['slug'],
-            description: $validated['description'] ?? null,
+            name: $name,
+            slug: strtolower(trim($validated['slug'])),
+            description: $description,
             permissionIds: $validated['permission_ids'],
             actor: $request->user()
         );
@@ -127,11 +157,16 @@ class CompanyRoleController extends Controller
             'permission_ids.*' => ['integer', 'exists:permissions,id'],
         ]);
 
+        $name = InputSanitizer::cleanText($validated['name']) ?? $validated['name'];
+        $description = isset($validated['description']) && is_string($validated['description'])
+            ? InputSanitizer::cleanText($validated['description'])
+            : null;
+
         $this->roleService->updateRole(
             company: $company,
             role: $role,
-            name: $validated['name'],
-            description: $validated['description'] ?? null,
+            name: $name,
+            description: $description,
             permissionIds: $validated['permission_ids'],
             actor: $request->user()
         );

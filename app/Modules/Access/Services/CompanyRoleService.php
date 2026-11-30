@@ -40,7 +40,10 @@ class CompanyRoleService
     public function listRoles(Company $company): Collection
     {
         return CompanyRole::where('company_id', $company->id)
-            ->with(['permissions', 'memberships'])
+            ->with([
+                'permissions',
+                'memberships' => fn ($q) => $q->where('status', '!=', MembershipStatus::Revoked->value),
+            ])
             ->orderBy('is_system', 'desc')
             ->orderBy('name')
             ->get();
@@ -53,6 +56,8 @@ class CompanyRoleService
      */
     public function createRole(Company $company, string $name, string $slug, ?string $description, array $permissionIds, User $actor): CompanyRole
     {
+        $slug = strtolower(trim($slug));
+
         $licenseResult = $this->licenseResolver->resolveEffectiveLicense($company);
         if ($licenseResult->validityStatus === LicenseValidityStatus::Expired) {
             throw ValidationException::withMessages([
@@ -192,6 +197,12 @@ class CompanyRoleService
         }
 
         return DB::connection('central')->transaction(function () use ($role, $name, $description, $validPermissionIds, $actor, $company) {
+            $oldValues = [
+                'name' => $role->name,
+                'description' => $role->description,
+                'permissions' => $role->permissions()->pluck('permissions.id')->all(),
+            ];
+
             $role->update([
                 'name' => $name,
                 'description' => $description,
@@ -205,8 +216,10 @@ class CompanyRoleService
                 'action' => 'company.role.updated',
                 'auditable_type' => $role->getMorphClass(),
                 'auditable_id' => (string) $role->id,
+                'old_values' => $oldValues,
                 'new_values' => [
                     'name' => $name,
+                    'description' => $description,
                     'permissions' => $validPermissionIds,
                 ],
                 'created_at' => now(),
@@ -240,7 +253,9 @@ class CompanyRoleService
             ]);
         }
 
-        $hasMembers = $role->memberships()->exists();
+        $hasMembers = $role->memberships()
+            ->where('status', '!=', MembershipStatus::Revoked->value)
+            ->exists();
         if ($hasMembers) {
             throw ValidationException::withMessages([
                 'role' => 'No se puede eliminar un rol asignado a miembros. Reasigne primero los roles de los miembros.',
@@ -248,6 +263,14 @@ class CompanyRoleService
         }
 
         DB::connection('central')->transaction(function () use ($role, $actor, $company) {
+            $oldValues = [
+                'slug' => $role->slug,
+                'name' => $role->name,
+                'description' => $role->description,
+                'permissions' => $role->permissions()->pluck('permissions.id')->all(),
+            ];
+
+            $role->memberships()->detach();
             $role->permissions()->detach();
             $role->delete();
 
@@ -257,6 +280,7 @@ class CompanyRoleService
                 'action' => 'company.role.deleted',
                 'auditable_type' => $role->getMorphClass(),
                 'auditable_id' => (string) $role->id,
+                'old_values' => $oldValues,
                 'new_values' => [
                     'slug' => $role->slug,
                     'name' => $role->name,

@@ -5,6 +5,10 @@ namespace App\Http\Middleware;
 use App\Models\User;
 use App\Modules\Access\DTOs\CompanyContext;
 use App\Modules\Access\Services\PlatformAuthorizationService;
+use App\Modules\Companies\Enums\CompanyStatus;
+use App\Modules\Identity\Enums\MembershipStatus;
+use App\Modules\Identity\Enums\UserStatus;
+use App\Modules\Identity\Models\Membership;
 use Illuminate\Http\Request;
 use Inertia\Middleware;
 
@@ -45,6 +49,7 @@ class HandleInertiaRequests extends Middleware
                 'user' => $request->user(),
                 'platform' => $this->resolvePlatformContext($request),
                 'currentCompany' => $this->resolveCurrentCompanyContext($request),
+                'authorizedCompanies' => $this->resolveAuthorizedCompanies($request),
             ],
             'sidebarOpen' => ! $request->hasCookie('sidebar_state') || $request->cookie('sidebar_state') === 'true',
         ];
@@ -82,6 +87,7 @@ class HandleInertiaRequests extends Middleware
      *     legal_name: string,
      *     trade_name: string|null,
      *     slug: string,
+     *     logo_url: string|null,
      *     is_owner: bool,
      *     is_read_only: bool,
      *     validity_status: string,
@@ -101,11 +107,61 @@ class HandleInertiaRequests extends Middleware
             'legal_name' => $context->company->legal_name,
             'trade_name' => $context->company->trade_name,
             'slug' => $context->company->slug,
+            'logo_url' => $context->company->logoUrl(),
             'is_owner' => (bool) $context->membership->is_owner,
             'is_read_only' => $context->isReadOnly,
             'validity_status' => $context->effectiveLicense->validityStatus->value,
             'enabled_modules' => $context->enabledModuleSlugs,
             'effective_permissions' => $context->effectivePermissionSlugs,
         ];
+    }
+
+    /**
+     * Resolve lightweight list of active authorized companies for the sidebar company switcher.
+     *
+     * @return list<array{
+     *     id: int,
+     *     legal_name: string,
+     *     trade_name: string|null,
+     *     slug: string,
+     *     tax_id_type: string,
+     *     tax_id: string,
+     *     logo_url: string|null,
+     *     is_owner: bool,
+     *     provisioning_status: string
+     * }>
+     */
+    protected function resolveAuthorizedCompanies(Request $request): array
+    {
+        $user = $request->user();
+        if (! $user instanceof User || $user->status !== UserStatus::Active) {
+            return [];
+        }
+
+        return array_values($user->memberships()
+            ->where('status', MembershipStatus::Active->value)
+            ->whereHas('company', fn ($q) => $q->where('administrative_status', CompanyStatus::Active->value))
+            ->with(['company:id,legal_name,trade_name,slug,tax_id_type,tax_id,logo_path,technical_provisioning_status'])
+            ->get()
+            ->sortBy(
+                fn (Membership $m): string => mb_strtolower($m->company->trade_name ?: $m->company->legal_name),
+                SORT_NATURAL
+            )
+            ->map(function (Membership $membership): array {
+                $company = $membership->company;
+
+                return [
+                    'id' => $company->id,
+                    'legal_name' => $company->legal_name,
+                    'trade_name' => $company->trade_name,
+                    'slug' => $company->slug,
+                    'tax_id_type' => $company->tax_id_type,
+                    'tax_id' => $company->tax_id,
+                    'logo_url' => $company->logoUrl(),
+                    'is_owner' => (bool) $membership->is_owner,
+                    'provisioning_status' => $company->technical_provisioning_status->value,
+                ];
+            })
+            ->all());
     }
 }

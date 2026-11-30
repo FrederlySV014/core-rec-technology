@@ -52,9 +52,19 @@ class CentralPermissionSeeder extends Seeder
                 'description' => 'Configurar planes tarifarios, emitir facturas a empresas clientes y registrar pagos.',
             ],
             [
+                'slug' => 'platform.provisioning.view',
+                'name' => 'Ver Aprovisionamiento de Bases',
+                'description' => 'Visualizar estado técnico, métricas e historial de aprovisionamiento PostgreSQL.',
+            ],
+            [
                 'slug' => 'platform.provisioning.manage',
                 'name' => 'Administrar Aprovisionamiento',
                 'description' => 'Ejecutar aprovisionamiento, migraciones y mantenimiento de bases empresariales.',
+            ],
+            [
+                'slug' => 'platform.provisioning.retry',
+                'name' => 'Reintentar Aprovisionamiento de Bases',
+                'description' => 'Reintentar ejecuciones fallidas de aprovisionamiento PostgreSQL.',
             ],
             [
                 'slug' => 'platform.audit.view',

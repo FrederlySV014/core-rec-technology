@@ -4,15 +4,18 @@ use App\Models\User;
 use App\Modules\Access\Enums\PermissionScope;
 use App\Modules\Access\Models\CompanyRole;
 use App\Modules\Access\Models\Permission;
+use App\Modules\Catalog\Enums\ItemType;
 use App\Modules\Catalog\Models\Product;
 use App\Modules\Catalog\Models\UnitOfMeasure;
 use App\Modules\Companies\Enums\CompanyStatus;
 use App\Modules\Companies\Models\Company;
+use App\Modules\Companies\Models\CompanyLocation;
 use App\Modules\Identity\Enums\MembershipStatus;
 use App\Modules\Identity\Enums\UserStatus;
 use App\Modules\Identity\Models\Membership;
 use App\Modules\Inventory\Enums\StockMovementType;
 use App\Modules\Inventory\Models\ProductStock;
+use App\Modules\Inventory\Models\StockMovement;
 use App\Modules\Inventory\Models\Warehouse;
 use App\Modules\Inventory\Services\InventoryStockService;
 use App\Modules\Licensing\Enums\LicenseAdministrativeStatus;
@@ -473,5 +476,107 @@ describe('Physical Warehouses, Stock by Location and Kardex (Phase 17)', functio
                 'code' => 'ALM-NOAUTH',
             ]);
         $whResp->assertStatus(403);
+    });
+
+    test('prevents deleting a warehouse with Kardex history even at zero stock and enforces default invariants on update', function () use (&$cleanupCompanies) {
+        $setup = createInventoryTestCompany('wh-protect', $cleanupCompanies, true, ['stock_view', 'stock_adjust', 'warehouses_manage']);
+        $user = createInventoryActiveUser();
+        assignInventoryMembership($setup['company'], $user, $setup['role']);
+
+        $manager = app(TenantConnectionManager::class);
+        $manager->connect($setup['company']);
+        $unit = UnitOfMeasure::create(['code' => 'NIU', 'name' => 'Unidad', 'is_active' => true]);
+        $product = Product::create([
+            'sku' => 'PROD-HIST',
+            'name' => 'Producto con Historial',
+            'unit_of_measure_id' => $unit->id,
+            'item_type' => ItemType::Standard,
+            'is_active' => true,
+        ]);
+        $whMain = Warehouse::create([
+            'name' => 'Almacén Principal',
+            'code' => 'ALM-PRI',
+            'is_default' => true,
+            'is_active' => true,
+        ]);
+        $whSec = Warehouse::create([
+            'name' => 'Almacén Temporal',
+            'code' => 'ALM-TMP',
+            'is_default' => false,
+            'is_active' => true,
+        ]);
+        $service = app(InventoryStockService::class);
+        $service->recordMovement($product, $whSec, StockMovementType::Initial, 10.0, $user);
+        $service->recordMovement($product, $whSec, StockMovementType::AdjustmentOut, 10.0, $user);
+        $manager->disconnect();
+
+        // 1. Default warehouse cannot be deactivated or unmarked via update
+        $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->putJson("/app/{$setup['company']->slug}/inventory/warehouses/{$whMain->id}", [
+                'name' => 'Almacén Principal',
+                'code' => 'ALM-PRI',
+                'is_active' => false,
+            ])->assertStatus(422)
+            ->assertJsonValidationErrors(['is_active']);
+
+        $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->putJson("/app/{$setup['company']->slug}/inventory/warehouses/{$whMain->id}", [
+                'name' => 'Almacén Principal',
+                'code' => 'ALM-PRI',
+                'is_default' => false,
+            ])->assertStatus(422)
+            ->assertJsonValidationErrors(['is_default']);
+
+        // 2. Secondary warehouse has 0 stock now, but has 2 historical Kardex movements -> delete rejected & Kardex preserved
+        $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->deleteJson("/app/{$setup['company']->slug}/inventory/warehouses/{$whSec->id}")
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['warehouse']);
+
+        $manager->connect($setup['company']);
+        expect(Warehouse::find($whSec->id))->not->toBeNull()
+            ->and(StockMovement::where('warehouse_id', $whSec->id)->count())->toBe(2);
+        $manager->disconnect();
+    });
+
+    test('bootstraps default warehouse idempotently from primary company location', function () use (&$cleanupCompanies) {
+        $setup = createInventoryTestCompany('bootstrap-wh', $cleanupCompanies, true, ['stock_view', 'warehouses_manage']);
+        $user = createInventoryActiveUser();
+        assignInventoryMembership($setup['company'], $user, $setup['role']);
+
+        CompanyLocation::create([
+            'company_id' => $setup['company']->id,
+            'name' => 'Sede Surco',
+            'code' => 'SURCO-01',
+            'address' => 'Av. Benavides 4500',
+            'is_primary' => true,
+            'is_active' => true,
+        ]);
+
+        // First call creates default warehouse from primary location
+        $first = $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$setup['company']->slug}/inventory/bootstrap-default-warehouse");
+
+        $first->assertCreated()
+            ->assertJsonPath('created', true)
+            ->assertJsonPath('warehouse.code', 'ALM-SURCO-01')
+            ->assertJsonPath('warehouse.is_default', true);
+
+        // Second call is idempotent
+        $second = $this->actingAs($user)
+            ->withSession(['company_2fa_verified_at' => now()->timestamp])
+            ->postJson("/app/{$setup['company']->slug}/inventory/bootstrap-default-warehouse");
+
+        $second->assertOk()
+            ->assertJsonPath('created', false);
+
+        $manager = app(TenantConnectionManager::class);
+        $manager->connect($setup['company']);
+        expect(Warehouse::count())->toBe(1);
+        $manager->disconnect();
     });
 });

@@ -6,6 +6,7 @@ use App\Modules\Catalog\Models\Product;
 use App\Modules\Inventory\Models\Warehouse;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\Validator;
 
 class TransferStockRequest extends FormRequest
 {
@@ -57,5 +58,25 @@ class TransferStockRequest extends FormRequest
             'quantity.required' => 'La cantidad a transferir es obligatoria.',
             'quantity.min' => 'La cantidad a transferir debe ser mayor a cero.',
         ];
+    }
+
+    /**
+     * Reject warehouse transfers for intangible service products.
+     */
+    public function withValidator(Validator $validator): void
+    {
+        $validator->after(function (Validator $validator): void {
+            if ($validator->errors()->has('product_id')) {
+                return;
+            }
+
+            $product = Product::find((int) $this->input('product_id'));
+            if ($product !== null && ! $product->item_type->isPhysical()) {
+                $validator->errors()->add(
+                    'product_id',
+                    'Los servicios intangibles no gestionan transferencias de stock físico.'
+                );
+            }
+        });
     }
 }

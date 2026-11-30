@@ -340,6 +340,77 @@ class TenantProvisioningService
     }
 
     /**
+     * Synchronize the immutable tenant_identity.tax_id column inside a provisioned tenant database
+     * during an extraordinary authorized fiscal correction, using administrative privileges and advisory locking.
+     *
+     * @throws ProvisioningException
+     */
+    public function syncTenantIdentityTaxId(Company $company, string $newTaxId): bool
+    {
+        if ($company->technical_provisioning_status !== ProvisioningStatus::Ready) {
+            return false;
+        }
+
+        $connectionConfig = $company->databaseConnection;
+        if (! $connectionConfig || empty($connectionConfig->database)) {
+            return false;
+        }
+
+        $this->assertValidIdentifier($connectionConfig->database);
+        $this->assertValidIdentifier($connectionConfig->app_username);
+
+        $this->acquireOperationLock($company);
+
+        $dbPdo = null;
+
+        try {
+            $dbPdo = $this->getDatabaseAdminPdo($connectionConfig->database);
+            $dbPdo->beginTransaction();
+
+            $checkStmt = $dbPdo->prepare('SELECT company_id FROM tenant_identity WHERE company_id = :company_id FOR UPDATE');
+            $checkStmt->execute(['company_id' => $company->id]);
+            $existing = $checkStmt->fetch();
+
+            if (! $existing) {
+                throw new ProvisioningException("No se encontró el registro tenant_identity para la empresa ID [{$company->id}] en [{$connectionConfig->database}].");
+            }
+
+            $updateStmt = $dbPdo->prepare('UPDATE tenant_identity SET tax_id = :tax_id, updated_at = NOW() WHERE company_id = :company_id');
+            $updateStmt->execute([
+                'tax_id' => $newTaxId,
+                'company_id' => $company->id,
+            ]);
+
+            // Re-assert that the application DML role remains strictly read-only on tenant_identity
+            $dbPdo->exec(sprintf('REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE tenant_identity FROM "%s"', $connectionConfig->app_username));
+            $dbPdo->exec(sprintf('GRANT SELECT ON TABLE tenant_identity TO "%s"', $connectionConfig->app_username));
+
+            $dbPdo->commit();
+
+            return true;
+        } catch (ProvisioningException $e) {
+            if ($dbPdo instanceof PDO && $dbPdo->inTransaction()) {
+                $dbPdo->rollBack();
+            }
+
+            throw $e;
+        } catch (Throwable $e) {
+            if ($dbPdo instanceof PDO && $dbPdo->inTransaction()) {
+                $dbPdo->rollBack();
+            }
+
+            $sanitizedMessage = $this->sanitizeErrorMessage($e->getMessage());
+
+            throw ProvisioningException::sanitized(
+                "Error al sincronizar la identidad fiscal en la base comercial [{$connectionConfig->database}]: {$sanitizedMessage}",
+                $e
+            );
+        } finally {
+            $this->releaseOperationLock($company);
+        }
+    }
+
+    /**
      * Inspect technical provisioning status without opening unnecessary commercial connections.
      *
      * @return array{

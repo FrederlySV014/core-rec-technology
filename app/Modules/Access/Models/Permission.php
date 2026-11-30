@@ -4,10 +4,21 @@ namespace App\Modules\Access\Models;
 
 use App\Modules\Access\Enums\PermissionScope;
 use App\Modules\Licensing\Models\Module;
+use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 
+/**
+ * @property int $id
+ * @property PermissionScope $scope
+ * @property int|null $module_id
+ * @property string $name
+ * @property string $slug
+ * @property string|null $description
+ * @property CarbonInterface|null $created_at
+ * @property CarbonInterface|null $updated_at
+ */
 class Permission extends Model
 {
     /**

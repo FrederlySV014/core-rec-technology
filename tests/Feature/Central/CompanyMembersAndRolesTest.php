@@ -3,13 +3,16 @@
 use App\Models\User;
 use App\Modules\Access\Models\CompanyRole;
 use App\Modules\Access\Models\Permission;
+use App\Modules\Audit\Models\CentralAuditLog;
 use App\Modules\Companies\Enums\CompanyStatus;
 use App\Modules\Companies\Models\Company;
+use App\Modules\Companies\Models\CompanyLocation;
 use App\Modules\Identity\Enums\MembershipStatus;
 use App\Modules\Identity\Enums\UserStatus;
 use App\Modules\Identity\Models\CompanyInvitation;
 use App\Modules\Identity\Models\Membership;
 use App\Modules\Identity\Notifications\CompanyInvitationNotification;
+use App\Modules\Identity\Services\CompanyMemberService;
 use App\Modules\Licensing\Enums\LicenseAdministrativeStatus;
 use App\Modules\Licensing\Models\License;
 use App\Modules\Licensing\Models\Module;
@@ -645,5 +648,314 @@ describe('Partes C & D: Miembros, Invitaciones, Roles y Límites Empresariales',
 
         // Their company membership is revoked
         expect($membershipSole->fresh()->status)->toBe(MembershipStatus::Revoked);
+    });
+
+    test('re-inviting the same pending email at max_users limit replaces previous invite without false limit error', function () {
+        Notification::fake();
+
+        [$company, $license, $adminRole, $sellerRole] = setupCompanyWithLicense('co-reinvite-cap', maxUsers: 2);
+
+        $admin = createCompanyAdminTestUser();
+        $adminMembership = Membership::create([
+            'company_id' => $company->id,
+            'user_id' => $admin->id,
+            'status' => MembershipStatus::Active,
+        ]);
+        $adminMembership->syncRoles([$adminRole->id]);
+
+        // Seat 2 of 2 occupied by pending invitation
+        $this->actingAs($admin)->withSession(['auth.2fa_passed' => true])
+            ->postJson("/app/{$company->slug}/members/invite", [
+                'email' => 'reinvite@test.com',
+                'role_ids' => [$sellerRole->id],
+            ])->assertCreated();
+
+        // Re-inviting the same email cancels the old pending invite first and succeeds
+        $this->actingAs($admin)->withSession(['auth.2fa_passed' => true])
+            ->postJson("/app/{$company->slug}/members/invite", [
+                'email' => 'reinvite@test.com',
+                'role_ids' => [$sellerRole->id],
+            ])->assertCreated();
+
+        expect(CompanyInvitation::where('company_id', $company->id)->where('email', 'reinvite@test.com')->where('status', 'pending')->count())->toBe(1);
+        expect(CompanyInvitation::where('company_id', $company->id)->where('email', 'reinvite@test.com')->where('status', 'cancelled')->count())->toBe(1);
+    });
+
+    test('resending a valid pending invitation at max_users limit succeeds while resending cancelled invite respects cap', function () {
+        Notification::fake();
+
+        [$company, $license, $adminRole, $sellerRole] = setupCompanyWithLicense('co-resend-cap', maxUsers: 2);
+
+        $admin = createCompanyAdminTestUser();
+        $adminMembership = Membership::create([
+            'company_id' => $company->id,
+            'user_id' => $admin->id,
+            'status' => MembershipStatus::Active,
+        ]);
+        $adminMembership->syncRoles([$adminRole->id]);
+
+        // Occupy seat 2 with pending invite
+        $this->actingAs($admin)->withSession(['auth.2fa_passed' => true])
+            ->postJson("/app/{$company->slug}/members/invite", [
+                'email' => 'pending.cap@test.com',
+                'role_ids' => [$sellerRole->id],
+            ])->assertCreated();
+
+        $pendingInv = CompanyInvitation::where('company_id', $company->id)->where('email', 'pending.cap@test.com')->firstOrFail();
+
+        // Resending the active pending invitation succeeds at 2/2 cap
+        $this->actingAs($admin)->withSession(['auth.2fa_passed' => true])
+            ->postJson("/app/{$company->slug}/members/invitations/{$pendingInv->id}/resend")
+            ->assertOk();
+
+        // Cancel that invite and fill seat 2 with another pending invite
+        $this->actingAs($admin)->withSession(['auth.2fa_passed' => true])
+            ->deleteJson("/app/{$company->slug}/members/invitations/{$pendingInv->id}")
+            ->assertOk();
+
+        $this->actingAs($admin)->withSession(['auth.2fa_passed' => true])
+            ->postJson("/app/{$company->slug}/members/invite", [
+                'email' => 'seat2@test.com',
+                'role_ids' => [$sellerRole->id],
+            ])->assertCreated();
+
+        // Trying to resend the previously cancelled invite fails because 2/2 seats are already occupied
+        $this->actingAs($admin)->withSession(['auth.2fa_passed' => true])
+            ->postJson("/app/{$company->slug}/members/invitations/{$pendingInv->id}/resend")
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['license']);
+    });
+
+    test('assigning a granular role with commercial.members.assign_roles does not falsely trigger last admin lock', function () {
+        [$company, $license, $adminRole, $sellerRole] = setupCompanyWithLicense('co-granular-admin');
+
+        $assignRolesPerm = Permission::where('slug', 'commercial.members.assign_roles')->firstOrFail();
+        $viewPerm = Permission::where('slug', 'commercial.company.view')->firstOrFail();
+
+        $granularRole = CompanyRole::create([
+            'company_id' => $company->id,
+            'name' => 'Gestor de Roles',
+            'slug' => 'role_delegator',
+            'is_system' => false,
+        ]);
+        $granularRole->permissions()->sync([$assignRolesPerm->id, $viewPerm->id]);
+
+        $actor = createCompanyAdminTestUser();
+        $actorMembership = Membership::create([
+            'company_id' => $company->id,
+            'user_id' => $actor->id,
+            'status' => MembershipStatus::Active,
+        ]);
+        $actorMembership->syncRoles([$adminRole->id]);
+
+        $target = User::factory()->create(['status' => UserStatus::Active, 'email_verified_at' => now()]);
+        $targetMembership = Membership::create([
+            'company_id' => $company->id,
+            'user_id' => $target->id,
+            'status' => MembershipStatus::Active,
+        ]);
+        $targetMembership->syncRoles([$granularRole->id]);
+
+        // Remove actor's admin role after target already holds granular role? Better: make target the ONLY admin with granular role,
+        // wait: actor needs assign_roles to call endpoint, so test updating actor's peer from adminRole -> granularRole while target holds sellerRole
+        $peer = User::factory()->create(['status' => UserStatus::Active, 'email_verified_at' => now()]);
+        $peerMembership = Membership::create([
+            'company_id' => $company->id,
+            'user_id' => $peer->id,
+            'status' => MembershipStatus::Active,
+        ]);
+        $peerMembership->syncRoles([$granularRole->id]);
+
+        // Even if actor has no admin role removed (let's make target hold adminRole and downgrade target to granularRole as sole admin? We revoke actor after? Instead directly test downgrade of sole granular admin isn't blocking):
+        // Setup a separate company where ONLY the downgraded member holds adminRole and gets switched to granularRole by a platform/non-member? No, actor has commercial.members.assign_roles!
+        // When targetMembership was the one holding granularRole and actor holds ONLY seller + assign_roles:
+        $actorMembership->syncRoles([$granularRole->id]);
+        $targetMembership->syncRoles([$adminRole->id]);
+
+        // Now targetMembership (adminRole) is switched to granularRole -> previously failed because $targetRolesHaveAdmin omitted commercial.members.assign_roles!
+        $this->actingAs($actor)->withSession(['auth.2fa_passed' => true])
+            ->putJson("/app/{$company->slug}/members/{$targetMembership->id}/roles", [
+                'role_ids' => [$granularRole->id],
+            ])
+            ->assertOk();
+
+        expect($targetMembership->fresh()->roles->pluck('id'))->toContain($granularRole->id);
+    });
+
+    test('invitation default_location_id transfers to membership on accept and rejects cross-company location', function () {
+        Notification::fake();
+
+        [$company, $license, $adminRole, $sellerRole] = setupCompanyWithLicense('co-loc-invite');
+        [$otherCompany] = setupCompanyWithLicense('co-loc-other');
+
+        $location = CompanyLocation::create([
+            'company_id' => $company->id,
+            'name' => 'Sucursal Norte',
+            'code' => 'NTE-01',
+            'is_primary' => true,
+            'is_active' => true,
+            'address' => 'Av. Norte 123',
+        ]);
+
+        $otherLocation = CompanyLocation::create([
+            'company_id' => $otherCompany->id,
+            'name' => 'Sucursal Ajena',
+            'is_primary' => true,
+            'is_active' => true,
+            'address' => 'Av. Ajena 999',
+        ]);
+
+        $admin = createCompanyAdminTestUser();
+        $adminMembership = Membership::create([
+            'company_id' => $company->id,
+            'user_id' => $admin->id,
+            'status' => MembershipStatus::Active,
+        ]);
+        $adminMembership->syncRoles([$adminRole->id]);
+
+        // Cross-company location rejected
+        $this->actingAs($admin)->withSession(['auth.2fa_passed' => true])
+            ->postJson("/app/{$company->slug}/members/invite", [
+                'email' => 'crossloc@test.com',
+                'role_ids' => [$sellerRole->id],
+                'default_location_id' => $otherLocation->id,
+            ])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['default_location_id']);
+
+        // Valid location saved and copied upon acceptance
+        $this->actingAs($admin)->withSession(['auth.2fa_passed' => true])
+            ->postJson("/app/{$company->slug}/members/invite", [
+                'email' => 'sede.worker@test.com',
+                'role_ids' => [$sellerRole->id],
+                'default_location_id' => $location->id,
+            ])
+            ->assertCreated();
+
+        $invitation = CompanyInvitation::where('company_id', $company->id)
+            ->where('email', 'sede.worker@test.com')
+            ->firstOrFail();
+
+        expect($invitation->default_location_id)->toBe($location->id);
+
+        $worker = User::factory()->create([
+            'email' => 'sede.worker@test.com',
+            'status' => UserStatus::Active,
+            'email_verified_at' => now(),
+        ]);
+
+        $acceptedMembership = app(CompanyMemberService::class)
+            ->acceptInvitation($invitation, $worker);
+
+        expect($acceptedMembership->default_location_id)->toBe($location->id);
+    });
+
+    test('member default_location_id can be updated with audit trail and blocks cross-company locations', function () {
+        [$company, $license, $adminRole, $sellerRole] = setupCompanyWithLicense('co-loc-update');
+        [$otherCompany] = setupCompanyWithLicense('co-loc-update-other');
+
+        $locA = CompanyLocation::create([
+            'company_id' => $company->id,
+            'name' => 'Sede Centro',
+            'is_primary' => true,
+            'is_active' => true,
+            'address' => 'Jr. Unión 100',
+        ]);
+
+        $foreignLoc = CompanyLocation::create([
+            'company_id' => $otherCompany->id,
+            'name' => 'Sede Externa',
+            'is_primary' => true,
+            'is_active' => true,
+            'address' => 'Av. Externa 1',
+        ]);
+
+        $admin = createCompanyAdminTestUser();
+        $adminMembership = Membership::create([
+            'company_id' => $company->id,
+            'user_id' => $admin->id,
+            'status' => MembershipStatus::Active,
+            'is_owner' => true,
+        ]);
+        $adminMembership->syncRoles([$adminRole->id]);
+
+        // Cross-company location blocked
+        $this->actingAs($admin)->withSession(['auth.2fa_passed' => true])
+            ->patchJson("/app/{$company->slug}/members/{$adminMembership->id}/location", [
+                'default_location_id' => $foreignLoc->id,
+            ])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['default_location_id']);
+
+        // Valid location update succeeds even for owner
+        $this->actingAs($admin)->withSession(['auth.2fa_passed' => true])
+            ->patchJson("/app/{$company->slug}/members/{$adminMembership->id}/location", [
+                'default_location_id' => $locA->id,
+            ])
+            ->assertOk();
+
+        expect($adminMembership->fresh()->default_location_id)->toBe($locA->id);
+        expect(CentralAuditLog::where('company_id', $company->id)->where('action', 'company.membership.location_updated')->exists())->toBeTrue();
+    });
+
+    test('custom role linked only to revoked memberships reports members_count 0, can be deleted, and updateRole records old_values', function () {
+        [$company, $license, $adminRole, $sellerRole] = setupCompanyWithLicense('co-revoked-role');
+
+        $admin = createCompanyAdminTestUser();
+        $adminMembership = Membership::create([
+            'company_id' => $company->id,
+            'user_id' => $admin->id,
+            'status' => MembershipStatus::Active,
+        ]);
+        $adminMembership->syncRoles([$adminRole->id]);
+
+        $permView = Permission::where('slug', 'commercial.company.view')->firstOrFail();
+
+        $customRole = CompanyRole::create([
+            'company_id' => $company->id,
+            'name' => 'Rol Temporal',
+            'slug' => 'temp_role',
+            'description' => 'Descripción inicial',
+            'is_system' => false,
+        ]);
+        $customRole->permissions()->sync([$permView->id]);
+
+        $revokedUser = User::factory()->create(['status' => UserStatus::Active, 'email_verified_at' => now()]);
+        $revokedMembership = Membership::create([
+            'company_id' => $company->id,
+            'user_id' => $revokedUser->id,
+            'status' => MembershipStatus::Revoked,
+        ]);
+        $revokedMembership->syncRoles([$customRole->id]);
+
+        // Update role and confirm old_values audited
+        $this->actingAs($admin)->withSession(['auth.2fa_passed' => true])
+            ->putJson("/app/{$company->slug}/roles/{$customRole->id}", [
+                'name' => 'Rol Temporal Editado',
+                'description' => 'Descripción nueva',
+                'permission_ids' => [$permView->id],
+            ])
+            ->assertOk();
+
+        $auditUpdate = CentralAuditLog::where('company_id', $company->id)
+            ->where('action', 'company.role.updated')
+            ->latest('id')
+            ->first();
+        expect($auditUpdate)->not->toBeNull()
+            ->and($auditUpdate->old_values['name'] ?? null)->toBe('Rol Temporal');
+
+        // Role index reports 0 active/suspended members
+        $rolesRes = $this->actingAs($admin)->withSession(['auth.2fa_passed' => true])
+            ->getJson("/app/{$company->slug}/roles")
+            ->assertOk();
+        $tempRoleData = collect($rolesRes->json('roles'))->firstWhere('id', $customRole->id);
+        expect($tempRoleData['members_count'] ?? null)->toBe(0);
+
+        // Role can be deleted cleanly even with revoked membership pivot
+        $this->actingAs($admin)->withSession(['auth.2fa_passed' => true])
+            ->deleteJson("/app/{$company->slug}/roles/{$customRole->id}")
+            ->assertOk();
+
+        expect(CompanyRole::find($customRole->id))->toBeNull();
     });
 });

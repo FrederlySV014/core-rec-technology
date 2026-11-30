@@ -1,13 +1,16 @@
 import { Link, usePage } from '@inertiajs/react';
 import {
     Banknote,
+    BarChart3,
     Building2,
     FileCheck2,
     Globe,
     KeyRound,
     LayoutGrid,
+    MapPin,
     Package,
     ScrollText,
+    ServerCog,
     ShieldCheck,
     ShoppingCart,
     Truck,
@@ -17,6 +20,7 @@ import {
     Warehouse,
 } from 'lucide-react';
 import AppLogo from '@/components/app-logo';
+import { CompanySwitcher } from '@/components/company-switcher';
 import { NavMain } from '@/components/nav-main';
 import { NavUser } from '@/components/nav-user';
 import {
@@ -29,6 +33,18 @@ import {
     SidebarMenuItem,
 } from '@/components/ui/sidebar';
 import { dashboard } from '@/routes';
+import { workspace as companyWorkspace } from '@/routes/company';
+import { index as billingIndex } from '@/routes/company/billing';
+import { index as catalogIndex } from '@/routes/company/catalog';
+import { index as customersIndex } from '@/routes/company/customers';
+import { index as storefrontIndex } from '@/routes/company/integrations/storefront';
+import { index as inventoryIndex } from '@/routes/company/inventory';
+import { index as membersIndex } from '@/routes/company/members';
+import { index as purchasesIndex } from '@/routes/company/purchases';
+import { index as reportsIndex } from '@/routes/company/reports';
+import { index as rolesIndex } from '@/routes/company/roles';
+import { index as salesIndex } from '@/routes/company/sales';
+import { index as companySettingsIndex } from '@/routes/company/settings';
 import type { Auth, NavItem } from '@/types';
 
 export function AppSidebar() {
@@ -86,6 +102,13 @@ export function AppSidebar() {
                 icon: ScrollText,
             });
         }
+        if (platformPerms.includes('platform.provisioning.view')) {
+            platformNavItems.push({
+                title: 'Operaciones y Flota',
+                href: '/platform/operations',
+                icon: ServerCog,
+            });
+        }
     }
 
     const companyNavItems: NavItem[] = [];
@@ -96,9 +119,17 @@ export function AppSidebar() {
 
         companyNavItems.push({
             title: 'Espacio Comercial',
-            href: `/app/${currentCompany.slug}`,
+            href: companyWorkspace(currentCompany.slug),
             icon: Building2,
         });
+
+        if (companyPerms.includes('commercial.company.view')) {
+            companyNavItems.push({
+                title: 'Empresa y Sedes',
+                href: companySettingsIndex(currentCompany.slug),
+                icon: MapPin,
+            });
+        }
 
         if (
             enabledModules.includes('inventory') &&
@@ -106,7 +137,7 @@ export function AppSidebar() {
         ) {
             companyNavItems.push({
                 title: 'Catálogo de Productos',
-                href: `/app/${currentCompany.slug}/catalog`,
+                href: catalogIndex(currentCompany.slug),
                 icon: Package,
             });
         }
@@ -117,7 +148,7 @@ export function AppSidebar() {
         ) {
             companyNavItems.push({
                 title: 'Inventario & Kardex',
-                href: `/app/${currentCompany.slug}/inventory`,
+                href: inventoryIndex(currentCompany.slug),
                 icon: Warehouse,
             });
         }
@@ -128,7 +159,7 @@ export function AppSidebar() {
         ) {
             companyNavItems.push({
                 title: 'Compras y Proveedores',
-                href: `/app/${currentCompany.slug}/purchases`,
+                href: purchasesIndex(currentCompany.slug),
                 icon: Truck,
             });
         }
@@ -139,7 +170,7 @@ export function AppSidebar() {
         ) {
             companyNavItems.push({
                 title: 'Ventas & Terminal POS',
-                href: `/app/${currentCompany.slug}/sales`,
+                href: salesIndex(currentCompany.slug),
                 icon: ShoppingCart,
             });
         }
@@ -150,7 +181,7 @@ export function AppSidebar() {
         ) {
             companyNavItems.push({
                 title: 'Clientes Comerciales',
-                href: `/app/${currentCompany.slug}/customers`,
+                href: customersIndex(currentCompany.slug),
                 icon: UserCheck,
             });
         }
@@ -161,7 +192,7 @@ export function AppSidebar() {
         ) {
             companyNavItems.push({
                 title: 'Facturación SUNAT',
-                href: `/app/${currentCompany.slug}/billing`,
+                href: billingIndex(currentCompany.slug),
                 icon: FileCheck2,
             });
         }
@@ -172,15 +203,27 @@ export function AppSidebar() {
         ) {
             companyNavItems.push({
                 title: 'API Tienda Virtual',
-                href: `/app/${currentCompany.slug}/integrations/storefront`,
+                href: storefrontIndex(currentCompany.slug),
                 icon: Globe,
+            });
+        }
+
+        if (
+            enabledModules.includes('reports') &&
+            (companyPerms.includes('reports.sales.view') ||
+                companyPerms.includes('reports.inventory.view'))
+        ) {
+            companyNavItems.push({
+                title: 'Reportes y Analítica',
+                href: reportsIndex(currentCompany.slug),
+                icon: BarChart3,
             });
         }
 
         if (companyPerms.includes('commercial.members.view')) {
             companyNavItems.push({
                 title: 'Miembros y Accesos',
-                href: `/app/${currentCompany.slug}/members`,
+                href: membersIndex(currentCompany.slug),
                 icon: Users,
             });
         }
@@ -188,7 +231,7 @@ export function AppSidebar() {
         if (companyPerms.includes('commercial.roles.view')) {
             companyNavItems.push({
                 title: 'Roles Empresariales',
-                href: `/app/${currentCompany.slug}/roles`,
+                href: rolesIndex(currentCompany.slug),
                 icon: ShieldCheck,
             });
         }
@@ -206,6 +249,7 @@ export function AppSidebar() {
                         </SidebarMenuButton>
                     </SidebarMenuItem>
                 </SidebarMenu>
+                <CompanySwitcher />
             </SidebarHeader>
 
             <SidebarContent className="gap-4">

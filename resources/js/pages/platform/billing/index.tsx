@@ -1,24 +1,35 @@
-import { Head, Link, router, setLayoutProps, useForm } from '@inertiajs/react';
+import { Head, router, setLayoutProps } from '@inertiajs/react';
 import {
     AlertTriangle,
     Banknote,
-    Building2,
-    CheckCircle2,
+    ChevronLeft,
+    ChevronRight,
     Clock,
-    CreditCard,
-    Edit2,
+    Download,
     FileSpreadsheet,
     Layers,
-    Lock,
+    Play,
     Plus,
     Receipt,
     Search,
     TrendingUp,
-    XCircle,
+    X,
 } from 'lucide-react';
 import { type FormEventHandler, useMemo, useState } from 'react';
 import PlatformBillingController from '@/actions/App/Http/Controllers/Platform/PlatformBillingController';
-import InputError from '@/components/input-error';
+import { InvoiceCard } from '@/components/platform/billing/invoice-card';
+import { InvoiceDetailDialog } from '@/components/platform/billing/invoice-detail-dialog';
+import { InvoiceIssueDialog } from '@/components/platform/billing/invoice-issue-dialog';
+import { InvoicePayDialog } from '@/components/platform/billing/invoice-pay-dialog';
+import { InvoiceVoidDialog } from '@/components/platform/billing/invoice-void-dialog';
+import { PlanFormDialog } from '@/components/platform/billing/plan-form-dialog';
+import { PlansCatalogTab } from '@/components/platform/billing/plans-catalog-tab';
+import {
+    formatMoney,
+    type PlanItem,
+    type PlatformBillingPageProps,
+    SELECT_CLASS,
+} from '@/components/platform/billing/types';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -28,179 +39,18 @@ import {
     CardHeader,
     CardTitle,
 } from '@/components/ui/card';
-import { Checkbox } from '@/components/ui/checkbox';
-import {
-    Dialog,
-    DialogContent,
-    DialogDescription,
-    DialogFooter,
-    DialogHeader,
-    DialogTitle,
-} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-
-interface FinancialSummary {
-    currency_code: string;
-    mrr: number;
-    arr: number;
-    arpu: number;
-    active_paying_companies: number;
-    collected_total: number;
-    collected_last_30_days: number;
-    pending_receivables: number;
-    overdue_receivables: number;
-    paid_invoices_count: number;
-    pending_invoices_count: number;
-    overdue_invoices_count: number;
-    revenue_by_plan: {
-        plan_name: string;
-        companies_count: number;
-        mrr: number;
-    }[];
-}
-
-interface InvoiceItem {
-    id: number;
-    company_id: number;
-    license_id: number | null;
-    invoice_number: string;
-    concept: string;
-    currency_code: string;
-    subtotal: number;
-    tax_amount: number;
-    total_amount: number;
-    status: 'pending' | 'paid' | 'overdue' | 'voided';
-    issued_at: string;
-    due_at: string;
-    paid_at: string | null;
-    payment_method: string | null;
-    payment_reference: string | null;
-    notes: string | null;
-    company: {
-        id: number;
-        legal_name: string;
-        trade_name: string | null;
-        slug: string;
-        tax_id_type: string;
-        tax_id: string;
-    } | null;
-    license: {
-        id: number;
-        license_key: string;
-        plan_name: string;
-    } | null;
-}
-
-interface PlanItem {
-    id: number;
-    name: string;
-    code: string;
-    description: string | null;
-    billing_cycle: 'monthly' | 'annual';
-    currency_code: string;
-    price: number;
-    mrr_equivalent: number;
-    default_max_users: number;
-    default_max_branches: number;
-    default_grace_days: number;
-    is_active: boolean;
-    licenses_count: number;
-    modules: {
-        id: number;
-        name: string;
-        slug: string;
-        is_core: boolean;
-    }[];
-    module_ids: number[];
-}
-
-interface CompanyOption {
-    id: number;
-    legal_name: string;
-    trade_name: string | null;
-    slug: string;
-    tax_id_type: string;
-    tax_id: string;
-    licenses: {
-        id: number;
-        license_key: string;
-        plan_name: string;
-        net_price: number;
-        currency_code: string;
-    }[];
-}
-
-interface ModuleCatalogItem {
-    id: number;
-    name: string;
-    slug: string;
-    description: string | null;
-    is_core: boolean;
-    status: string;
-    dependencies: {
-        id: number;
-        name: string;
-        slug: string;
-    }[];
-    dependents: {
-        id: number;
-        name: string;
-        slug: string;
-    }[];
-}
-
-interface Props {
-    summary: FinancialSummary;
-    invoices: InvoiceItem[];
-    plans: PlanItem[];
-    companies: CompanyOption[];
-    modulesCatalog: ModuleCatalogItem[];
-    filters: {
-        search: string;
-        status: string;
-        company: string;
-    };
-    can: {
-        manage_billing: boolean;
-        view_licenses: boolean;
-        view_companies: boolean;
-    };
-}
-
-function formatMoney(amount: number, currency = 'PEN'): string {
-    const symbol = currency === 'USD' ? 'US$' : 'S/';
-
-    return `${symbol} ${amount.toLocaleString('es-PE', {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-    })}`;
-}
-
-function formatPaymentMethod(method: string | null): string {
-    switch (method) {
-        case 'transfer':
-            return 'Transferencia Bancaria';
-        case 'card':
-            return 'Tarjeta Corporativa';
-        case 'yape_plin':
-            return 'Yape / Plin Empresarial';
-        case 'cash':
-            return 'Efectivo / Depósito';
-        default:
-            return method || '—';
-    }
-}
 
 export default function PlatformBillingIndex({
     summary,
     invoices,
+    pagination,
     plans,
     companies,
     modulesCatalog,
     filters,
     can,
-}: Props) {
+}: PlatformBillingPageProps) {
     setLayoutProps({
         breadcrumbs: [
             { title: 'Core Administrativo', href: '/platform/companies' },
@@ -216,14 +66,27 @@ export default function PlatformBillingIndex({
     );
     const [search, setSearch] = useState(filters.search || '');
     const [statusFilter, setStatusFilter] = useState(filters.status || 'all');
+    const [invoiceTypeFilter, setInvoiceTypeFilter] = useState(
+        filters.invoice_type || 'all',
+    );
     const [companyFilter, setCompanyFilter] = useState(
         filters.company || 'all',
     );
+    const [currencyFilter, setCurrencyFilter] = useState(
+        filters.currency || 'all',
+    );
+    const [dateFrom, setDateFrom] = useState(filters.date_from || '');
+    const [dateTo, setDateTo] = useState(filters.date_to || '');
+    const [runningCycle, setRunningCycle] = useState(false);
 
     const [issueInvoiceOpen, setIssueInvoiceOpen] = useState(false);
-    const [payingInvoice, setPayingInvoice] = useState<InvoiceItem | null>(
+    const [payingInvoiceId, setPayingInvoiceId] = useState<number | null>(null);
+    const [voidingInvoiceId, setVoidingInvoiceId] = useState<number | null>(
         null,
     );
+    const [inspectingInvoiceId, setInspectingInvoiceId] = useState<
+        number | null
+    >(null);
     const [planModalOpen, setPlanModalOpen] = useState(false);
     const [editingPlan, setEditingPlan] = useState<PlanItem | null>(null);
 
@@ -235,142 +98,48 @@ export default function PlatformBillingIndex({
         [modulesCatalog],
     );
 
-    const moduleById = useMemo(() => {
-        const map = new Map<number, ModuleCatalogItem>();
-        modulesCatalog.forEach((m) => map.set(m.id, m));
+    const payingInvoice = useMemo(
+        () => invoices.find((inv) => inv.id === payingInvoiceId) ?? null,
+        [invoices, payingInvoiceId],
+    );
 
-        return map;
-    }, [modulesCatalog]);
+    const voidingInvoice = useMemo(
+        () => invoices.find((inv) => inv.id === voidingInvoiceId) ?? null,
+        [invoices, voidingInvoiceId],
+    );
 
-    const toggleModuleWithCascade = (
-        currentIds: number[],
-        targetId: number,
-        checked: boolean,
-    ): number[] => {
-        const set = new Set<number>([...coreModuleIds, ...currentIds]);
+    const inspectingInvoice = useMemo(
+        () => invoices.find((inv) => inv.id === inspectingInvoiceId) ?? null,
+        [invoices, inspectingInvoiceId],
+    );
 
-        if (checked) {
-            const addWithDeps = (id: number) => {
-                set.add(id);
-                const mod = moduleById.get(id);
-                if (mod) {
-                    mod.dependencies.forEach((dep) => {
-                        if (!set.has(dep.id)) {
-                            addWithDeps(dep.id);
-                        }
-                    });
-                }
-            };
-            addWithDeps(targetId);
-        } else {
-            const targetMod = moduleById.get(targetId);
-            if (targetMod?.is_core) {
-                return Array.from(set);
-            }
-
-            const removeWithDependents = (id: number) => {
-                set.delete(id);
-                const mod = moduleById.get(id);
-                if (mod) {
-                    mod.dependents.forEach((dep) => {
-                        if (set.has(dep.id)) {
-                            removeWithDependents(dep.id);
-                        }
-                    });
-                }
-            };
-            removeWithDependents(targetId);
-        }
-
-        return Array.from(set);
-    };
-
-    const todayStr = new Date().toISOString().slice(0, 10);
-    const nextWeekDate = new Date();
-    nextWeekDate.setDate(nextWeekDate.getDate() + 7);
-    const nextWeekStr = nextWeekDate.toISOString().slice(0, 10);
-
-    // Issue Invoice Form
-    const invoiceForm = useForm<{
-        company_id: number | '';
-        license_id: number | '';
-        invoice_number: string;
-        concept: string;
-        currency_code: string;
-        total_amount: number;
-        include_igv: boolean;
-        issued_at: string;
-        due_at: string;
-        mark_as_paid: boolean;
-        payment_method: string;
-        payment_reference: string;
-        notes: string;
-    }>({
-        company_id: companies[0]?.id ?? '',
-        license_id: companies[0]?.licenses[0]?.id ?? '',
-        invoice_number: '',
-        concept: 'Suscripción Licencia — Sistema de Gestión Comercial',
-        currency_code: 'PEN',
-        total_amount: companies[0]?.licenses[0]?.net_price || 349,
-        include_igv: true,
-        issued_at: todayStr,
-        due_at: nextWeekStr,
-        mark_as_paid: false,
-        payment_method: 'transfer',
-        payment_reference: '',
-        notes: '',
-    });
-
-    // Record Payment Form
-    const payForm = useForm<{
-        payment_method: string;
-        payment_reference: string;
-        paid_at: string;
-        notes: string;
-    }>({
-        payment_method: 'transfer',
-        payment_reference: '',
-        paid_at: todayStr,
-        notes: '',
-    });
-
-    // Subscription Plan Form
-    const planForm = useForm<{
-        name: string;
-        code: string;
-        description: string;
-        billing_cycle: 'monthly' | 'annual';
-        currency_code: string;
-        price: number;
-        default_max_users: number;
-        default_max_branches: number;
-        default_grace_days: number;
-        is_active: boolean;
-        module_ids: number[];
-    }>({
-        name: '',
-        code: '',
-        description: '',
-        billing_cycle: 'monthly',
-        currency_code: 'PEN',
-        price: 199,
-        default_max_users: 10,
-        default_max_branches: 2,
-        default_grace_days: 5,
-        is_active: true,
-        module_ids: coreModuleIds,
+    const buildFilterQuery = (page?: number) => ({
+        search: search.trim() || undefined,
+        status: statusFilter !== 'all' ? statusFilter : undefined,
+        invoice_type:
+            invoiceTypeFilter !== 'all' ? invoiceTypeFilter : undefined,
+        company: companyFilter !== 'all' ? companyFilter : undefined,
+        currency: currencyFilter !== 'all' ? currencyFilter : undefined,
+        date_from: dateFrom || undefined,
+        date_to: dateTo || undefined,
+        page,
     });
 
     const applyFilters: FormEventHandler = (e) => {
         e.preventDefault();
         router.get(
             PlatformBillingController.index.url({
-                query: {
-                    search: search || undefined,
-                    status: statusFilter !== 'all' ? statusFilter : undefined,
-                    company:
-                        companyFilter !== 'all' ? companyFilter : undefined,
-                },
+                query: buildFilterQuery(),
+            }),
+            {},
+            { preserveState: true, preserveScroll: true },
+        );
+    };
+
+    const goToPage = (targetPage: number) => {
+        router.get(
+            PlatformBillingController.index.url({
+                query: buildFilterQuery(targetPage),
             }),
             {},
             { preserveState: true, preserveScroll: true },
@@ -380,7 +149,11 @@ export default function PlatformBillingIndex({
     const clearFilters = () => {
         setSearch('');
         setStatusFilter('all');
+        setInvoiceTypeFilter('all');
         setCompanyFilter('all');
+        setCurrencyFilter('all');
+        setDateFrom('');
+        setDateTo('');
         router.get(
             PlatformBillingController.index.url(),
             {},
@@ -388,191 +161,42 @@ export default function PlatformBillingIndex({
         );
     };
 
-    const handleCompanyChangeInInvoiceModal = (companyId: number) => {
-        const selectedComp = companies.find((c) => c.id === companyId);
-        const firstLicense = selectedComp?.licenses[0];
+    const hasActiveFilters =
+        Boolean(filters.search) ||
+        filters.status !== 'all' ||
+        filters.invoice_type !== 'all' ||
+        filters.company !== 'all' ||
+        filters.currency !== 'all' ||
+        Boolean(filters.date_from) ||
+        Boolean(filters.date_to);
 
-        invoiceForm.setData({
-            ...invoiceForm.data,
-            company_id: companyId,
-            license_id: firstLicense ? firstLicense.id : '',
-            concept: firstLicense
-                ? `Suscripción ${firstLicense.plan_name} (${firstLicense.license_key})`
-                : 'Suscripción Licencia — Sistema de Gestión Comercial',
-            total_amount:
-                firstLicense && firstLicense.net_price > 0
-                    ? firstLicense.net_price
-                    : 349,
-            currency_code: firstLicense?.currency_code || 'PEN',
-        });
+    const handleRunCycle = () => {
+        setRunningCycle(true);
+        router.post(
+            PlatformBillingController.runCycle.url(),
+            {},
+            {
+                preserveScroll: true,
+                onFinish: () => setRunningCycle(false),
+            },
+        );
     };
 
-    const openIssueInvoiceModal = () => {
-        invoiceForm.clearErrors();
-        const firstCompany = companies[0];
-        const firstLic = firstCompany?.licenses[0];
-
-        invoiceForm.setData({
-            company_id: firstCompany?.id ?? '',
-            license_id: firstLic?.id ?? '',
-            invoice_number: '',
-            concept: firstLic
-                ? `Suscripción ${firstLic.plan_name} (${firstLic.license_key})`
-                : 'Suscripción Licencia — Sistema de Gestión Comercial',
-            currency_code: firstLic?.currency_code || 'PEN',
-            total_amount:
-                firstLic && firstLic.net_price > 0 ? firstLic.net_price : 349,
-            include_igv: true,
-            issued_at: todayStr,
-            due_at: nextWeekStr,
-            mark_as_paid: false,
-            payment_method: 'transfer',
-            payment_reference: '',
-            notes: '',
-        });
-        setIssueInvoiceOpen(true);
-    };
-
-    const openPayModal = (invoice: InvoiceItem) => {
-        setPayingInvoice(invoice);
-        payForm.clearErrors();
-        payForm.setData({
-            payment_method: 'transfer',
-            payment_reference: '',
-            paid_at: todayStr,
-            notes: invoice.notes || '',
-        });
-    };
+    const exportCsvUrl = PlatformBillingController.exportInvoices.url({
+        query: buildFilterQuery(),
+    });
 
     const openCreatePlanModal = () => {
         setEditingPlan(null);
-        planForm.clearErrors();
-        planForm.setData({
-            name: '',
-            code: '',
-            description: '',
-            billing_cycle: 'monthly',
-            currency_code: 'PEN',
-            price: 249,
-            default_max_users: 10,
-            default_max_branches: 2,
-            default_grace_days: 5,
-            is_active: true,
-            module_ids: coreModuleIds,
-        });
         setPlanModalOpen(true);
     };
 
     const openEditPlanModal = (plan: PlanItem) => {
         setEditingPlan(plan);
-        planForm.clearErrors();
-        planForm.setData({
-            name: plan.name,
-            code: plan.code,
-            description: plan.description || '',
-            billing_cycle: plan.billing_cycle,
-            currency_code: plan.currency_code,
-            price: plan.price,
-            default_max_users: plan.default_max_users,
-            default_max_branches: plan.default_max_branches,
-            default_grace_days: plan.default_grace_days,
-            is_active: plan.is_active,
-            module_ids: Array.from(
-                new Set([...coreModuleIds, ...plan.module_ids]),
-            ),
-        });
         setPlanModalOpen(true);
     };
 
-    const submitInvoice: FormEventHandler = (e) => {
-        e.preventDefault();
-        invoiceForm.post(PlatformBillingController.storeInvoice.url(), {
-            preserveScroll: true,
-            onSuccess: () => setIssueInvoiceOpen(false),
-        });
-    };
-
-    const submitPayment: FormEventHandler = (e) => {
-        e.preventDefault();
-        if (!payingInvoice) {
-            return;
-        }
-        payForm.post(
-            PlatformBillingController.recordPayment.url(payingInvoice.id),
-            {
-                preserveScroll: true,
-                onSuccess: () => setPayingInvoice(null),
-            },
-        );
-    };
-
-    const handleVoidInvoice = (invoice: InvoiceItem) => {
-        router.post(
-            PlatformBillingController.voidInvoice.url(invoice.id),
-            {
-                reason: 'Anulado administrativamente desde el Core Administrativo',
-            },
-            { preserveScroll: true },
-        );
-    };
-
-    const submitPlan: FormEventHandler = (e) => {
-        e.preventDefault();
-        if (editingPlan) {
-            planForm.put(
-                PlatformBillingController.updatePlan.url(editingPlan.id),
-                {
-                    preserveScroll: true,
-                    onSuccess: () => setPlanModalOpen(false),
-                },
-            );
-        } else {
-            planForm.post(PlatformBillingController.storePlan.url(), {
-                preserveScroll: true,
-                onSuccess: () => setPlanModalOpen(false),
-            });
-        }
-    };
-
-    const renderInvoiceStatusBadge = (status: string) => {
-        switch (status) {
-            case 'paid':
-                return (
-                    <Badge className="bg-emerald-600 text-white hover:bg-emerald-600">
-                        <CheckCircle2 className="mr-1 h-3 w-3" />
-                        Pagado
-                    </Badge>
-                );
-            case 'overdue':
-                return (
-                    <Badge variant="destructive">
-                        <AlertTriangle className="mr-1 h-3 w-3" />
-                        Vencido (Morosidad)
-                    </Badge>
-                );
-            case 'voided':
-                return (
-                    <Badge variant="secondary">
-                        <XCircle className="mr-1 h-3 w-3" />
-                        Anulado
-                    </Badge>
-                );
-            default:
-                return (
-                    <Badge
-                        variant="secondary"
-                        className="border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300"
-                    >
-                        <Clock className="mr-1 h-3 w-3" />
-                        Pendiente de Pago
-                    </Badge>
-                );
-        }
-    };
-
-    const selectedCompanyForInvoice = companies.find(
-        (c) => c.id === Number(invoiceForm.data.company_id),
-    );
+    const showMultiCurrency = summary.totals_by_currency.length > 1;
 
     return (
         <>
@@ -592,21 +216,41 @@ export default function PlatformBillingIndex({
                         </p>
                     </div>
 
-                    {can.manage_billing && (
-                        <div className="flex flex-wrap items-center gap-2">
-                            <Button
-                                variant="outline"
-                                onClick={openCreatePlanModal}
-                            >
-                                <Layers className="mr-2 h-4 w-4" />
-                                Nuevo Plan Tarifario
-                            </Button>
-                            <Button onClick={openIssueInvoiceModal}>
-                                <Plus className="mr-2 h-4 w-4" />
-                                Emitir Factura / Cobro
-                            </Button>
-                        </div>
-                    )}
+                    <div className="flex flex-wrap items-center gap-2">
+                        <Button variant="outline" asChild>
+                            <a href={exportCsvUrl}>
+                                <Download className="mr-2 h-4 w-4" />
+                                Exportar CSV
+                            </a>
+                        </Button>
+                        {can.manage_billing && (
+                            <>
+                                <Button
+                                    variant="secondary"
+                                    disabled={runningCycle}
+                                    onClick={handleRunCycle}
+                                >
+                                    <Play className="mr-2 h-4 w-4" />
+                                    {runningCycle
+                                        ? 'Ejecutando Corte...'
+                                        : 'Ejecutar Corte B2B'}
+                                </Button>
+                                <Button
+                                    variant="outline"
+                                    onClick={openCreatePlanModal}
+                                >
+                                    <Layers className="mr-2 h-4 w-4" />
+                                    Nuevo Plan Tarifario
+                                </Button>
+                                <Button
+                                    onClick={() => setIssueInvoiceOpen(true)}
+                                >
+                                    <Plus className="mr-2 h-4 w-4" />
+                                    Emitir Cargo Extraordinario
+                                </Button>
+                            </>
+                        )}
+                    </div>
                 </div>
 
                 {/* Economic KPI Cards */}
@@ -639,9 +283,17 @@ export default function PlatformBillingIndex({
 
                     <Card>
                         <CardHeader className="pb-2">
-                            <CardDescription className="flex items-center gap-1.5">
-                                <Banknote className="h-4 w-4 text-emerald-600" />
-                                Recaudación Confirmada
+                            <CardDescription className="flex items-center justify-between gap-1.5">
+                                <span className="flex items-center gap-1.5">
+                                    <Banknote className="h-4 w-4 text-emerald-600" />
+                                    Recaudación Confirmada
+                                </span>
+                                <Badge
+                                    variant="secondary"
+                                    className="text-[10px]"
+                                >
+                                    {summary.collection_rate}% cobrado
+                                </Badge>
                             </CardDescription>
                             <CardTitle className="text-2xl text-emerald-600">
                                 {formatMoney(
@@ -692,12 +344,63 @@ export default function PlatformBillingIndex({
                                 )}
                             </CardTitle>
                         </CardHeader>
-                        <CardContent className="text-xs text-muted-foreground">
-                            {summary.overdue_invoices_count} factura(s) con
-                            vencimiento superado
+                        <CardContent className="space-y-1 text-xs text-muted-foreground">
+                            <div>
+                                {summary.overdue_invoices_count} factura(s) con
+                                vencimiento superado
+                            </div>
+                            {summary.overdue_invoices_count > 0 && (
+                                <div className="flex flex-wrap gap-1.5 text-[11px]">
+                                    <span>
+                                        1–15d: {summary.aging.days_1_15.count}
+                                    </span>
+                                    <span>•</span>
+                                    <span>
+                                        16–30d: {summary.aging.days_16_30.count}
+                                    </span>
+                                    <span>•</span>
+                                    <span className="font-semibold text-destructive">
+                                        +30d: {summary.aging.days_over_30.count}
+                                    </span>
+                                </div>
+                            )}
                         </CardContent>
                     </Card>
                 </div>
+
+                {/* Multi-Currency Breakdown if both PEN and USD exist */}
+                {showMultiCurrency && (
+                    <div className="flex flex-wrap items-center gap-3 rounded-lg border bg-muted/30 px-4 py-2.5 text-xs">
+                        <span className="font-semibold text-muted-foreground">
+                            Desglose por Moneda:
+                        </span>
+                        {summary.totals_by_currency.map((item) => (
+                            <Badge
+                                key={item.currency_code}
+                                variant="outline"
+                                className="gap-2 bg-background font-normal"
+                            >
+                                <strong>{item.currency_code}:</strong>
+                                <span className="text-emerald-700 dark:text-emerald-400">
+                                    Cobrado{' '}
+                                    {formatMoney(
+                                        item.collected_total,
+                                        item.currency_code,
+                                    )}
+                                </span>
+                                <span>·</span>
+                                <span>
+                                    Por cobrar{' '}
+                                    {formatMoney(
+                                        item.pending_receivables +
+                                            item.overdue_receivables,
+                                        item.currency_code,
+                                    )}
+                                </span>
+                            </Badge>
+                        ))}
+                    </div>
+                )}
 
                 {/* Revenue Breakdown by Plan */}
                 {summary.revenue_by_plan.length > 0 && (
@@ -764,7 +467,7 @@ export default function PlatformBillingIndex({
                         onClick={() => setActiveTab('invoices')}
                     >
                         <Receipt className="mr-2 h-4 w-4" />
-                        Facturación y Cobranza B2B ({invoices.length})
+                        Facturación y Cobranza B2B ({pagination.total})
                     </Button>
                     <Button
                         variant={activeTab === 'plans' ? 'default' : 'outline'}
@@ -785,25 +488,49 @@ export default function PlatformBillingIndex({
                                     onSubmit={applyFilters}
                                     className="grid gap-3 md:grid-cols-12"
                                 >
-                                    <div className="relative md:col-span-4">
+                                    <div className="relative md:col-span-3">
                                         <Search className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-muted-foreground" />
                                         <Input
                                             value={search}
                                             onChange={(e) =>
                                                 setSearch(e.target.value)
                                             }
-                                            placeholder="Buscar por N° comprobante, empresa, RUC o referencia..."
+                                            placeholder="Buscar N°, empresa, RUC o ref..."
                                             className="pl-9"
                                         />
                                     </div>
 
-                                    <div className="md:col-span-3">
+                                    <div className="md:col-span-2">
                                         <select
+                                            aria-label="Filtrar por tipo de comprobante"
+                                            value={invoiceTypeFilter}
+                                            onChange={(e) =>
+                                                setInvoiceTypeFilter(
+                                                    e.target.value,
+                                                )
+                                            }
+                                            className={SELECT_CLASS}
+                                        >
+                                            <option value="all">
+                                                Tipo: Todos
+                                            </option>
+                                            <option value="subscription">
+                                                Suscripción Automática
+                                            </option>
+                                            <option value="extraordinary">
+                                                Cargo Extraordinario
+                                            </option>
+                                        </select>
+                                    </div>
+
+                                    <div className="md:col-span-2">
+                                        <select
+                                            aria-label="Filtrar por empresa"
                                             value={companyFilter}
                                             onChange={(e) =>
                                                 setCompanyFilter(e.target.value)
                                             }
-                                            className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs"
+                                            className={SELECT_CLASS}
                                         >
                                             <option value="all">
                                                 Todas las empresas
@@ -821,11 +548,12 @@ export default function PlatformBillingIndex({
 
                                     <div className="md:col-span-2">
                                         <select
+                                            aria-label="Filtrar por estado de cobranza"
                                             value={statusFilter}
                                             onChange={(e) =>
                                                 setStatusFilter(e.target.value)
                                             }
-                                            className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs"
+                                            className={SELECT_CLASS}
                                         >
                                             <option value="all">
                                                 Estado: Todos
@@ -834,7 +562,7 @@ export default function PlatformBillingIndex({
                                                 Pagados
                                             </option>
                                             <option value="pending">
-                                                Pendientes
+                                                Pendientes (En plazo)
                                             </option>
                                             <option value="overdue">
                                                 Vencidos (Morosos)
@@ -845,7 +573,47 @@ export default function PlatformBillingIndex({
                                         </select>
                                     </div>
 
-                                    <div className="flex items-center gap-2 md:col-span-3">
+                                    <div className="md:col-span-1">
+                                        <select
+                                            aria-label="Filtrar por moneda"
+                                            value={currencyFilter}
+                                            onChange={(e) =>
+                                                setCurrencyFilter(
+                                                    e.target.value,
+                                                )
+                                            }
+                                            className={SELECT_CLASS}
+                                        >
+                                            <option value="all">Moneda</option>
+                                            <option value="PEN">PEN</option>
+                                            <option value="USD">USD</option>
+                                        </select>
+                                    </div>
+
+                                    <div className="grid grid-cols-2 gap-1.5 md:col-span-2">
+                                        <Input
+                                            type="date"
+                                            aria-label="Desde fecha de emisión"
+                                            title="Desde fecha de emisión"
+                                            value={dateFrom}
+                                            onChange={(e) =>
+                                                setDateFrom(e.target.value)
+                                            }
+                                            className="px-2 text-xs"
+                                        />
+                                        <Input
+                                            type="date"
+                                            aria-label="Hasta fecha de emisión"
+                                            title="Hasta fecha de emisión"
+                                            value={dateTo}
+                                            onChange={(e) =>
+                                                setDateTo(e.target.value)
+                                            }
+                                            className="px-2 text-xs"
+                                        />
+                                    </div>
+
+                                    <div className="flex items-center gap-1.5 md:col-span-12 lg:col-span-12 xl:col-span-12">
                                         <Button
                                             type="submit"
                                             variant="secondary"
@@ -853,15 +621,16 @@ export default function PlatformBillingIndex({
                                         >
                                             Filtrar
                                         </Button>
-                                        {(filters.search ||
-                                            filters.status !== 'all' ||
-                                            filters.company !== 'all') && (
+                                        {hasActiveFilters && (
                                             <Button
                                                 type="button"
                                                 variant="ghost"
+                                                size="icon"
+                                                title="Limpiar filtros"
+                                                aria-label="Limpiar filtros"
                                                 onClick={clearFilters}
                                             >
-                                                Limpiar
+                                                <X className="h-4 w-4" />
                                             </Button>
                                         )}
                                     </div>
@@ -880,875 +649,139 @@ export default function PlatformBillingIndex({
                                 </CardContent>
                             </Card>
                         ) : (
-                            <div className="grid gap-3">
-                                {invoices.map((inv) => (
-                                    <Card key={inv.id}>
-                                        <CardContent className="p-5">
-                                            <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
-                                                <div className="space-y-1.5">
-                                                    <div className="flex flex-wrap items-center gap-2">
-                                                        <code className="rounded bg-muted px-2 py-0.5 text-sm font-bold">
-                                                            {inv.invoice_number}
-                                                        </code>
-                                                        <span className="font-semibold">
-                                                            {inv.concept}
-                                                        </span>
-                                                        {renderInvoiceStatusBadge(
-                                                            inv.status,
-                                                        )}
-                                                    </div>
+                            <>
+                                <div className="grid gap-3">
+                                    {invoices.map((inv) => (
+                                        <InvoiceCard
+                                            key={inv.id}
+                                            invoice={inv}
+                                            can={can}
+                                            onInspect={(item) =>
+                                                setInspectingInvoiceId(item.id)
+                                            }
+                                            onPay={(item) =>
+                                                setPayingInvoiceId(item.id)
+                                            }
+                                            onVoid={(item) =>
+                                                setVoidingInvoiceId(item.id)
+                                            }
+                                        />
+                                    ))}
+                                </div>
 
-                                                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                                                        {inv.company && (
-                                                            <span className="flex items-center gap-1 font-medium text-foreground">
-                                                                <Building2 className="h-3.5 w-3.5 text-primary" />
-                                                                {
-                                                                    inv.company
-                                                                        .legal_name
-                                                                }{' '}
-                                                                (
-                                                                {
-                                                                    inv.company
-                                                                        .tax_id_type
-                                                                }
-                                                                :{' '}
-                                                                {
-                                                                    inv.company
-                                                                        .tax_id
-                                                                }
-                                                                )
-                                                            </span>
-                                                        )}
-                                                        {inv.license && (
-                                                            <Link
-                                                                href={`/platform/licenses?search=${encodeURIComponent(inv.license.license_key)}`}
-                                                                className="text-primary hover:underline"
-                                                            >
-                                                                Licencia:{' '}
-                                                                {
-                                                                    inv.license
-                                                                        .license_key
-                                                                }
-                                                            </Link>
-                                                        )}
-                                                        <span>
-                                                            Emisión:{' '}
-                                                            {inv.issued_at}
-                                                        </span>
-                                                        <span>
-                                                            Vencimiento:{' '}
-                                                            <strong>
-                                                                {inv.due_at}
-                                                            </strong>
-                                                        </span>
-                                                    </div>
-
-                                                    {inv.status === 'paid' && (
-                                                        <div className="flex flex-wrap items-center gap-3 text-xs text-emerald-700 dark:text-emerald-400">
-                                                            <span>
-                                                                Medio:{' '}
-                                                                <strong>
-                                                                    {formatPaymentMethod(
-                                                                        inv.payment_method,
-                                                                    )}
-                                                                </strong>
-                                                            </span>
-                                                            {inv.payment_reference && (
-                                                                <span>
-                                                                    Ref:{' '}
-                                                                    <code>
-                                                                        {
-                                                                            inv.payment_reference
-                                                                        }
-                                                                    </code>
-                                                                </span>
-                                                            )}
-                                                        </div>
-                                                    )}
-                                                </div>
-
-                                                <div className="flex flex-wrap items-center justify-between gap-4 lg:justify-end">
-                                                    <div className="text-right">
-                                                        <div className="text-lg font-bold">
-                                                            {formatMoney(
-                                                                inv.total_amount,
-                                                                inv.currency_code,
-                                                            )}
-                                                        </div>
-                                                        <div className="text-[11px] text-muted-foreground">
-                                                            Subt:{' '}
-                                                            {formatMoney(
-                                                                inv.subtotal,
-                                                                inv.currency_code,
-                                                            )}{' '}
-                                                            + IGV:{' '}
-                                                            {formatMoney(
-                                                                inv.tax_amount,
-                                                                inv.currency_code,
-                                                            )}
-                                                        </div>
-                                                    </div>
-
-                                                    {can.manage_billing &&
-                                                        (inv.status ===
-                                                            'pending' ||
-                                                            inv.status ===
-                                                                'overdue') && (
-                                                            <div className="flex items-center gap-2">
-                                                                <Button
-                                                                    size="sm"
-                                                                    onClick={() =>
-                                                                        openPayModal(
-                                                                            inv,
-                                                                        )
-                                                                    }
-                                                                >
-                                                                    <CreditCard className="mr-1.5 h-3.5 w-3.5" />
-                                                                    Registrar
-                                                                    Pago
-                                                                </Button>
-                                                                <Button
-                                                                    size="sm"
-                                                                    variant="ghost"
-                                                                    className="text-destructive hover:text-destructive"
-                                                                    onClick={() =>
-                                                                        handleVoidInvoice(
-                                                                            inv,
-                                                                        )
-                                                                    }
-                                                                >
-                                                                    Anular
-                                                                </Button>
-                                                            </div>
-                                                        )}
-                                                </div>
-                                            </div>
-                                        </CardContent>
-                                    </Card>
-                                ))}
-                            </div>
+                                {pagination.last_page > 1 && (
+                                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card px-4 py-3 text-xs text-muted-foreground">
+                                        <span>
+                                            Mostrando{' '}
+                                            <strong className="text-foreground">
+                                                {pagination.from ?? 0}–
+                                                {pagination.to ?? 0}
+                                            </strong>{' '}
+                                            de{' '}
+                                            <strong className="text-foreground">
+                                                {pagination.total}
+                                            </strong>{' '}
+                                            comprobantes
+                                        </span>
+                                        <div className="flex items-center gap-2">
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                variant="outline"
+                                                disabled={
+                                                    pagination.current_page <= 1
+                                                }
+                                                onClick={() =>
+                                                    goToPage(
+                                                        pagination.current_page -
+                                                            1,
+                                                    )
+                                                }
+                                            >
+                                                <ChevronLeft className="mr-1 h-3.5 w-3.5" />
+                                                Anterior
+                                            </Button>
+                                            <span>
+                                                Página{' '}
+                                                <strong>
+                                                    {pagination.current_page}
+                                                </strong>{' '}
+                                                de {pagination.last_page}
+                                            </span>
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                variant="outline"
+                                                disabled={
+                                                    pagination.current_page >=
+                                                    pagination.last_page
+                                                }
+                                                onClick={() =>
+                                                    goToPage(
+                                                        pagination.current_page +
+                                                            1,
+                                                    )
+                                                }
+                                            >
+                                                Siguiente
+                                                <ChevronRight className="ml-1 h-3.5 w-3.5" />
+                                            </Button>
+                                        </div>
+                                    </div>
+                                )}
+                            </>
                         )}
                     </div>
                 )}
 
                 {/* TAB 2: SUBSCRIPTION PLANS CATALOG */}
                 {activeTab === 'plans' && (
-                    <div className="grid gap-4 md:grid-cols-3">
-                        {plans.map((plan) => (
-                            <Card
-                                key={plan.id}
-                                className="flex flex-col justify-between"
-                            >
-                                <CardHeader className="pb-3">
-                                    <div className="flex items-start justify-between gap-2">
-                                        <div>
-                                            <CardTitle className="text-base">
-                                                {plan.name}
-                                            </CardTitle>
-                                            <code className="text-xs text-muted-foreground">
-                                                {plan.code}
-                                            </code>
-                                        </div>
-                                        <Badge
-                                            variant={
-                                                plan.is_active
-                                                    ? 'default'
-                                                    : 'secondary'
-                                            }
-                                        >
-                                            {plan.is_active
-                                                ? 'Activo'
-                                                : 'Inactivo'}
-                                        </Badge>
-                                    </div>
-                                    <CardDescription className="pt-1">
-                                        {plan.description}
-                                    </CardDescription>
-                                </CardHeader>
-
-                                <CardContent className="space-y-4 text-xs">
-                                    <div className="rounded-lg border bg-primary/5 p-3">
-                                        <div className="text-2xl font-bold text-primary">
-                                            {formatMoney(
-                                                plan.price,
-                                                plan.currency_code,
-                                            )}
-                                            <span className="text-xs font-normal text-muted-foreground">
-                                                {' '}
-                                                /{' '}
-                                                {plan.billing_cycle === 'annual'
-                                                    ? 'año'
-                                                    : 'mes'}
-                                            </span>
-                                        </div>
-                                        {plan.billing_cycle === 'annual' && (
-                                            <div className="mt-0.5 text-[11px] text-muted-foreground">
-                                                Equivalente mensual:{' '}
-                                                {formatMoney(
-                                                    plan.mrr_equivalent,
-                                                    plan.currency_code,
-                                                )}{' '}
-                                                / mes
-                                            </div>
-                                        )}
-                                    </div>
-
-                                    <div className="grid grid-cols-3 gap-2 rounded-md border p-2.5 text-center">
-                                        <div>
-                                            <div className="text-sm font-bold">
-                                                {plan.default_max_users}
-                                            </div>
-                                            <div className="text-[10px] text-muted-foreground">
-                                                Usuarios
-                                            </div>
-                                        </div>
-                                        <div>
-                                            <div className="text-sm font-bold">
-                                                {plan.default_max_branches}
-                                            </div>
-                                            <div className="text-[10px] text-muted-foreground">
-                                                Sedes
-                                            </div>
-                                        </div>
-                                        <div>
-                                            <div className="text-sm font-bold">
-                                                {plan.default_grace_days}d
-                                            </div>
-                                            <div className="text-[10px] text-muted-foreground">
-                                                Gracia
-                                            </div>
-                                        </div>
-                                    </div>
-
-                                    <div className="space-y-1.5">
-                                        <div className="font-medium text-muted-foreground">
-                                            Módulos Incluidos (
-                                            {plan.modules.length})
-                                        </div>
-                                        <div className="flex flex-wrap gap-1">
-                                            {plan.modules.map((m) => (
-                                                <Badge
-                                                    key={m.id}
-                                                    variant="secondary"
-                                                    className="text-[11px]"
-                                                >
-                                                    {m.name}
-                                                </Badge>
-                                            ))}
-                                        </div>
-                                    </div>
-
-                                    <div className="flex items-center justify-between border-t pt-3">
-                                        <span className="text-muted-foreground">
-                                            <strong>
-                                                {plan.licenses_count}
-                                            </strong>{' '}
-                                            licencia(s) vinculadas
-                                        </span>
-                                        {can.manage_billing && (
-                                            <Button
-                                                variant="outline"
-                                                size="sm"
-                                                onClick={() =>
-                                                    openEditPlanModal(plan)
-                                                }
-                                            >
-                                                <Edit2 className="mr-1.5 h-3.5 w-3.5" />
-                                                Editar Plan
-                                            </Button>
-                                        )}
-                                    </div>
-                                </CardContent>
-                            </Card>
-                        ))}
-                    </div>
+                    <PlansCatalogTab
+                        plans={plans}
+                        can={can}
+                        onEditPlan={openEditPlanModal}
+                    />
                 )}
             </div>
 
-            {/* ISSUE INVOICE DIALOG */}
-            <Dialog open={issueInvoiceOpen} onOpenChange={setIssueInvoiceOpen}>
-                <DialogContent className="sm:max-w-lg">
-                    <DialogHeader>
-                        <DialogTitle>
-                            Emitir Factura / Orden de Cobro B2B
-                        </DialogTitle>
-                        <DialogDescription>
-                            Registra un documento de cobro por suscripción o
-                            renovación de licencia para una empresa cliente.
-                        </DialogDescription>
-                    </DialogHeader>
+            {/* MODALS */}
+            {issueInvoiceOpen && (
+                <InvoiceIssueDialog
+                    companies={companies}
+                    onClose={() => setIssueInvoiceOpen(false)}
+                />
+            )}
 
-                    <form onSubmit={submitInvoice} className="space-y-4">
-                        <div className="grid gap-4 sm:grid-cols-2">
-                            <div className="space-y-2 sm:col-span-2">
-                                <Label htmlFor="inv-company">
-                                    Empresa Cliente *
-                                </Label>
-                                <select
-                                    id="inv-company"
-                                    value={invoiceForm.data.company_id}
-                                    onChange={(e) =>
-                                        handleCompanyChangeInInvoiceModal(
-                                            Number(e.target.value),
-                                        )
-                                    }
-                                    className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs"
-                                    required
-                                >
-                                    {companies.map((c) => (
-                                        <option key={c.id} value={c.id}>
-                                            {c.legal_name} ({c.tax_id_type}:{' '}
-                                            {c.tax_id})
-                                        </option>
-                                    ))}
-                                </select>
-                                <InputError
-                                    message={invoiceForm.errors.company_id}
-                                />
-                            </div>
+            {payingInvoice && (
+                <InvoicePayDialog
+                    key={payingInvoice.id}
+                    invoice={payingInvoice}
+                    onClose={() => setPayingInvoiceId(null)}
+                />
+            )}
 
-                            {selectedCompanyForInvoice &&
-                                selectedCompanyForInvoice.licenses.length >
-                                    0 && (
-                                    <div className="space-y-2 sm:col-span-2">
-                                        <Label htmlFor="inv-license">
-                                            Licencia Vinculada
-                                        </Label>
-                                        <select
-                                            id="inv-license"
-                                            value={invoiceForm.data.license_id}
-                                            onChange={(e) =>
-                                                invoiceForm.setData(
-                                                    'license_id',
-                                                    e.target.value
-                                                        ? Number(e.target.value)
-                                                        : '',
-                                                )
-                                            }
-                                            className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs"
-                                        >
-                                            <option value="">
-                                                Sin licencia específica
-                                            </option>
-                                            {selectedCompanyForInvoice.licenses.map(
-                                                (l) => (
-                                                    <option
-                                                        key={l.id}
-                                                        value={l.id}
-                                                    >
-                                                        {l.license_key} —{' '}
-                                                        {l.plan_name} (
-                                                        {formatMoney(
-                                                            l.net_price,
-                                                            l.currency_code,
-                                                        )}
-                                                        )
-                                                    </option>
-                                                ),
-                                            )}
-                                        </select>
-                                    </div>
-                                )}
+            {voidingInvoice && (
+                <InvoiceVoidDialog
+                    key={voidingInvoice.id}
+                    invoice={voidingInvoice}
+                    onClose={() => setVoidingInvoiceId(null)}
+                />
+            )}
 
-                            <div className="space-y-2 sm:col-span-2">
-                                <Label htmlFor="inv-concept">
-                                    Concepto de Facturación *
-                                </Label>
-                                <Input
-                                    id="inv-concept"
-                                    value={invoiceForm.data.concept}
-                                    onChange={(e) =>
-                                        invoiceForm.setData(
-                                            'concept',
-                                            e.target.value,
-                                        )
-                                    }
-                                    required
-                                />
-                                <InputError
-                                    message={invoiceForm.errors.concept}
-                                />
-                            </div>
+            <InvoiceDetailDialog
+                invoice={inspectingInvoice}
+                onClose={() => setInspectingInvoiceId(null)}
+            />
 
-                            <div className="space-y-2">
-                                <Label htmlFor="inv-total">
-                                    Importe Total *
-                                </Label>
-                                <Input
-                                    id="inv-total"
-                                    type="number"
-                                    step="0.01"
-                                    min={0}
-                                    value={invoiceForm.data.total_amount}
-                                    onChange={(e) =>
-                                        invoiceForm.setData(
-                                            'total_amount',
-                                            Number(e.target.value),
-                                        )
-                                    }
-                                    required
-                                />
-                                <InputError
-                                    message={invoiceForm.errors.total_amount}
-                                />
-                            </div>
-
-                            <div className="space-y-2">
-                                <Label htmlFor="inv-currency">Moneda *</Label>
-                                <select
-                                    id="inv-currency"
-                                    value={invoiceForm.data.currency_code}
-                                    onChange={(e) =>
-                                        invoiceForm.setData(
-                                            'currency_code',
-                                            e.target.value,
-                                        )
-                                    }
-                                    className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs"
-                                >
-                                    <option value="PEN">Soles (PEN)</option>
-                                    <option value="USD">Dólares (USD)</option>
-                                </select>
-                            </div>
-
-                            <div className="space-y-2">
-                                <Label htmlFor="inv-issued">
-                                    Fecha Emisión *
-                                </Label>
-                                <Input
-                                    id="inv-issued"
-                                    type="date"
-                                    value={invoiceForm.data.issued_at}
-                                    onChange={(e) =>
-                                        invoiceForm.setData(
-                                            'issued_at',
-                                            e.target.value,
-                                        )
-                                    }
-                                    required
-                                />
-                            </div>
-
-                            <div className="space-y-2">
-                                <Label htmlFor="inv-due">
-                                    Fecha Vencimiento *
-                                </Label>
-                                <Input
-                                    id="inv-due"
-                                    type="date"
-                                    value={invoiceForm.data.due_at}
-                                    onChange={(e) =>
-                                        invoiceForm.setData(
-                                            'due_at',
-                                            e.target.value,
-                                        )
-                                    }
-                                    required
-                                />
-                            </div>
-
-                            <div className="sm:col-span-2">
-                                <label className="flex cursor-pointer items-center gap-2 text-sm">
-                                    <Checkbox
-                                        checked={invoiceForm.data.mark_as_paid}
-                                        onCheckedChange={(c) =>
-                                            invoiceForm.setData(
-                                                'mark_as_paid',
-                                                c === true,
-                                            )
-                                        }
-                                    />
-                                    <span>
-                                        Marcar como pagada inmediatamente (pago
-                                        al contado)
-                                    </span>
-                                </label>
-                            </div>
-                        </div>
-
-                        <DialogFooter>
-                            <Button
-                                type="button"
-                                variant="outline"
-                                onClick={() => setIssueInvoiceOpen(false)}
-                            >
-                                Cancelar
-                            </Button>
-                            <Button
-                                type="submit"
-                                disabled={invoiceForm.processing}
-                            >
-                                {invoiceForm.processing
-                                    ? 'Emitiendo...'
-                                    : 'Emitir Comprobante'}
-                            </Button>
-                        </DialogFooter>
-                    </form>
-                </DialogContent>
-            </Dialog>
-
-            {/* RECORD PAYMENT DIALOG */}
-            <Dialog
-                open={payingInvoice !== null}
-                onOpenChange={(open) => !open && setPayingInvoice(null)}
-            >
-                <DialogContent className="sm:max-w-md">
-                    <DialogHeader>
-                        <DialogTitle>
-                            Registrar Pago — {payingInvoice?.invoice_number}
-                        </DialogTitle>
-                        <DialogDescription>
-                            Importe a cancelar:{' '}
-                            <strong>
-                                {payingInvoice
-                                    ? formatMoney(
-                                          payingInvoice.total_amount,
-                                          payingInvoice.currency_code,
-                                      )
-                                    : ''}
-                            </strong>{' '}
-                            ({payingInvoice?.company?.legal_name})
-                        </DialogDescription>
-                    </DialogHeader>
-
-                    <form onSubmit={submitPayment} className="space-y-4">
-                        <div className="space-y-2">
-                            <Label htmlFor="pay-method">Método de Pago *</Label>
-                            <select
-                                id="pay-method"
-                                value={payForm.data.payment_method}
-                                onChange={(e) =>
-                                    payForm.setData(
-                                        'payment_method',
-                                        e.target.value,
-                                    )
-                                }
-                                className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs"
-                            >
-                                <option value="transfer">
-                                    Transferencia Bancaria (BCP / BBVA /
-                                    Interbank)
-                                </option>
-                                <option value="yape_plin">
-                                    Yape / Plin Corporativo
-                                </option>
-                                <option value="card">
-                                    Tarjeta de Crédito / Débito
-                                </option>
-                                <option value="cash">
-                                    Efectivo / Depósito en Ventanilla
-                                </option>
-                            </select>
-                        </div>
-
-                        <div className="space-y-2">
-                            <Label htmlFor="pay-ref">
-                                N° de Operación / Referencia Bancaria
-                            </Label>
-                            <Input
-                                id="pay-ref"
-                                value={payForm.data.payment_reference}
-                                onChange={(e) =>
-                                    payForm.setData(
-                                        'payment_reference',
-                                        e.target.value,
-                                    )
-                                }
-                                placeholder="Ej. OP-BCP-992831"
-                            />
-                            <InputError
-                                message={payForm.errors.payment_reference}
-                            />
-                        </div>
-
-                        <div className="space-y-2">
-                            <Label htmlFor="pay-date">Fecha de Pago</Label>
-                            <Input
-                                id="pay-date"
-                                type="date"
-                                value={payForm.data.paid_at}
-                                onChange={(e) =>
-                                    payForm.setData('paid_at', e.target.value)
-                                }
-                            />
-                        </div>
-
-                        <DialogFooter>
-                            <Button
-                                type="button"
-                                variant="outline"
-                                onClick={() => setPayingInvoice(null)}
-                            >
-                                Cancelar
-                            </Button>
-                            <Button type="submit" disabled={payForm.processing}>
-                                {payForm.processing
-                                    ? 'Registrando...'
-                                    : 'Confirmar Pago'}
-                            </Button>
-                        </DialogFooter>
-                    </form>
-                </DialogContent>
-            </Dialog>
-
-            {/* CREATE / EDIT PLAN DIALOG */}
-            <Dialog open={planModalOpen} onOpenChange={setPlanModalOpen}>
-                <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
-                    <DialogHeader>
-                        <DialogTitle>
-                            {editingPlan
-                                ? `Editar Plan: ${editingPlan.name}`
-                                : 'Crear Nuevo Plan Tarifario'}
-                        </DialogTitle>
-                        <DialogDescription>
-                            Define el precio base, ciclo de cobro, límites
-                            operativos y módulos incluidos por defecto.
-                        </DialogDescription>
-                    </DialogHeader>
-
-                    <form onSubmit={submitPlan} className="space-y-4">
-                        <div className="grid gap-4 sm:grid-cols-2">
-                            <div className="space-y-2">
-                                <Label htmlFor="plan-name">
-                                    Nombre Comercial del Plan *
-                                </Label>
-                                <Input
-                                    id="plan-name"
-                                    value={planForm.data.name}
-                                    onChange={(e) =>
-                                        planForm.setData('name', e.target.value)
-                                    }
-                                    required
-                                />
-                                <InputError message={planForm.errors.name} />
-                            </div>
-
-                            <div className="space-y-2">
-                                <Label htmlFor="plan-code">
-                                    Código Técnico Único *
-                                </Label>
-                                <Input
-                                    id="plan-code"
-                                    value={planForm.data.code}
-                                    onChange={(e) =>
-                                        planForm.setData('code', e.target.value)
-                                    }
-                                    placeholder="ej. plan_ecommerce_plus"
-                                    required
-                                />
-                                <InputError message={planForm.errors.code} />
-                            </div>
-
-                            <div className="space-y-2 sm:col-span-2">
-                                <Label htmlFor="plan-desc">Descripción</Label>
-                                <Input
-                                    id="plan-desc"
-                                    value={planForm.data.description}
-                                    onChange={(e) =>
-                                        planForm.setData(
-                                            'description',
-                                            e.target.value,
-                                        )
-                                    }
-                                />
-                            </div>
-
-                            <div className="space-y-2">
-                                <Label htmlFor="plan-price">
-                                    Precio del Plan *
-                                </Label>
-                                <Input
-                                    id="plan-price"
-                                    type="number"
-                                    step="0.01"
-                                    min={0}
-                                    value={planForm.data.price}
-                                    onChange={(e) =>
-                                        planForm.setData(
-                                            'price',
-                                            Number(e.target.value),
-                                        )
-                                    }
-                                    required
-                                />
-                                <InputError message={planForm.errors.price} />
-                            </div>
-
-                            <div className="grid grid-cols-2 gap-2">
-                                <div className="space-y-2">
-                                    <Label htmlFor="plan-cycle">Ciclo *</Label>
-                                    <select
-                                        id="plan-cycle"
-                                        value={planForm.data.billing_cycle}
-                                        onChange={(e) =>
-                                            planForm.setData(
-                                                'billing_cycle',
-                                                e.target.value as
-                                                    | 'monthly'
-                                                    | 'annual',
-                                            )
-                                        }
-                                        className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs"
-                                    >
-                                        <option value="monthly">Mensual</option>
-                                        <option value="annual">Anual</option>
-                                    </select>
-                                </div>
-
-                                <div className="space-y-2">
-                                    <Label htmlFor="plan-currency">
-                                        Moneda *
-                                    </Label>
-                                    <select
-                                        id="plan-currency"
-                                        value={planForm.data.currency_code}
-                                        onChange={(e) =>
-                                            planForm.setData(
-                                                'currency_code',
-                                                e.target.value,
-                                            )
-                                        }
-                                        className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs"
-                                    >
-                                        <option value="PEN">PEN (S/)</option>
-                                        <option value="USD">USD ($)</option>
-                                    </select>
-                                </div>
-                            </div>
-
-                            <div className="grid grid-cols-3 gap-2 sm:col-span-2">
-                                <div className="space-y-2">
-                                    <Label htmlFor="plan-users">
-                                        Máx. Usuarios *
-                                    </Label>
-                                    <Input
-                                        id="plan-users"
-                                        type="number"
-                                        min={1}
-                                        value={planForm.data.default_max_users}
-                                        onChange={(e) =>
-                                            planForm.setData(
-                                                'default_max_users',
-                                                Number(e.target.value),
-                                            )
-                                        }
-                                        required
-                                    />
-                                </div>
-
-                                <div className="space-y-2">
-                                    <Label htmlFor="plan-branches">
-                                        Máx. Sedes *
-                                    </Label>
-                                    <Input
-                                        id="plan-branches"
-                                        type="number"
-                                        min={1}
-                                        value={
-                                            planForm.data.default_max_branches
-                                        }
-                                        onChange={(e) =>
-                                            planForm.setData(
-                                                'default_max_branches',
-                                                Number(e.target.value),
-                                            )
-                                        }
-                                        required
-                                    />
-                                </div>
-
-                                <div className="space-y-2">
-                                    <Label htmlFor="plan-grace">
-                                        Días de Gracia *
-                                    </Label>
-                                    <Input
-                                        id="plan-grace"
-                                        type="number"
-                                        min={0}
-                                        value={planForm.data.default_grace_days}
-                                        onChange={(e) =>
-                                            planForm.setData(
-                                                'default_grace_days',
-                                                Number(e.target.value),
-                                            )
-                                        }
-                                        required
-                                    />
-                                </div>
-                            </div>
-
-                            <div className="space-y-2 sm:col-span-2">
-                                <Label>Módulos Incluidos en el Plan</Label>
-                                <div className="grid gap-2 sm:grid-cols-2">
-                                    {modulesCatalog.map((mod) => {
-                                        const isSelected =
-                                            planForm.data.module_ids.includes(
-                                                mod.id,
-                                            );
-                                        const isLocked =
-                                            mod.is_core ||
-                                            mod.status !== 'active';
-
-                                        return (
-                                            <label
-                                                key={mod.id}
-                                                className={`flex cursor-pointer items-center gap-2.5 rounded-lg border p-2.5 text-xs ${
-                                                    isSelected
-                                                        ? 'border-primary/50 bg-primary/5'
-                                                        : ''
-                                                }`}
-                                            >
-                                                <Checkbox
-                                                    checked={isSelected}
-                                                    disabled={isLocked}
-                                                    onCheckedChange={(c) =>
-                                                        planForm.setData(
-                                                            'module_ids',
-                                                            toggleModuleWithCascade(
-                                                                planForm.data
-                                                                    .module_ids,
-                                                                mod.id,
-                                                                c === true,
-                                                            ),
-                                                        )
-                                                    }
-                                                />
-                                                <span className="font-medium">
-                                                    {mod.name}
-                                                </span>
-                                                {mod.is_core && (
-                                                    <Lock className="h-3 w-3 text-muted-foreground" />
-                                                )}
-                                            </label>
-                                        );
-                                    })}
-                                </div>
-                                <InputError
-                                    message={planForm.errors.module_ids}
-                                />
-                            </div>
-                        </div>
-
-                        <DialogFooter>
-                            <Button
-                                type="button"
-                                variant="outline"
-                                onClick={() => setPlanModalOpen(false)}
-                            >
-                                Cancelar
-                            </Button>
-                            <Button
-                                type="submit"
-                                disabled={planForm.processing}
-                            >
-                                {planForm.processing
-                                    ? 'Guardando...'
-                                    : 'Guardar Plan'}
-                            </Button>
-                        </DialogFooter>
-                    </form>
-                </DialogContent>
-            </Dialog>
+            {planModalOpen && (
+                <PlanFormDialog
+                    key={editingPlan ? `plan-${editingPlan.id}` : 'new-plan'}
+                    editingPlan={editingPlan}
+                    modulesCatalog={modulesCatalog}
+                    coreModuleIds={coreModuleIds}
+                    onClose={() => setPlanModalOpen(false)}
+                />
+            )}
         </>
     );
 }

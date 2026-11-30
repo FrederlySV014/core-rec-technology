@@ -107,7 +107,7 @@
 ### O. Directorio de Clientes Comerciales y Terminal POS de Ventas en Mostrador (Fase 18)
 
 - **Directorio de Clientes (`customers`):** Registro de clientes naturales o jurídicos clasificados por documento de identidad (DNI, RUC, Carnet de Extranjería, Pasaporte), contacto, dirección y estado.
-- **Terminal POS de Ventas (`sales_orders` y `sales_order_items`):** Venta en mostrador con correlativo secuencial (`V-000001`), selector de almacén de despacho, selector de lista de precios y selector de cliente (o *Clientes Varios*).
+- **Terminal POS de Ventas (`sales_orders` y `sales_order_items`):** Venta en mostrador con correlativo secuencial (`V-000001`), selector de almacén de despacho, selector de lista de precios y selector de cliente (o _Clientes Varios_).
 - **Canasta de Compras Reactiva:** Desglose en tiempo real de subtotal, IGV (18%) y total general, medios de pago (Efectivo, Tarjeta, Yape/Plin, Transferencia) y ticket térmico listo para impresión (`window.print()`).
 - **Afectación Automática:** Cada venta descuenta de forma atómica el stock en el almacén de despacho mediante movimiento de Kardex tipo `Sale`.
 
@@ -227,11 +227,11 @@
 
 - **Total de pruebas en bases comerciales (`tests/Feature/Tenant/`):** **57 pruebas aprobadas**, 430+ aserciones, 0 fallos.
 - **Herramientas de Análisis Estático y Tipado:**
-  - Larastan / PHPStan (**Nivel 7**): **0 errores**.
-  - TypeScript (`tsc --noEmit`): **0 errores**.
-  - Formateador / Linter Biome (`vp check`): **0 advertencias, 0 errores** en 76 archivos (94 archivos formateados).
-  - Laravel Pint: Formato limpio (`pint --dirty --format agent`).
-  - Vite Plus: Compilación de producción exitosa (`vp build`).
+    - Larastan / PHPStan (**Nivel 7**): **0 errores**.
+    - TypeScript (`tsc --noEmit`): **0 errores**.
+    - Formateador / Linter Biome (`vp check`): **0 advertencias, 0 errores** en 76 archivos (94 archivos formateados).
+    - Laravel Pint: Formato limpio (`pint --dirty --format agent`).
+    - Vite Plus: Compilación de producción exitosa (`vp build`).
 
 ---
 

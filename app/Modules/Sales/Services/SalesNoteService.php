@@ -40,7 +40,8 @@ class SalesNoteService
         ?User $actor = null,
         ?string $notes = null,
         DiscountType $discountType = DiscountType::None,
-        float $discountValue = 0.0
+        float $discountValue = 0.0,
+        ?string $defaultCurrency = null
     ): SalesNote {
         return DB::connection($warehouse->getConnectionName())->transaction(function () use (
             $warehouse,
@@ -51,7 +52,8 @@ class SalesNoteService
             $actor,
             $notes,
             $discountType,
-            $discountValue
+            $discountValue,
+            $defaultCurrency
         ) {
             $calculated = $this->calculationService->calculate(
                 itemsData: $itemsData,
@@ -69,7 +71,7 @@ class SalesNoteService
                 'customer_id' => $customer?->id,
                 'warehouse_id' => $warehouse->id,
                 'price_list_id' => $priceList?->id,
-                'currency_code' => $priceList ? $priceList->currency_code : 'PEN',
+                'currency_code' => $priceList !== null ? $priceList->currency_code : ($defaultCurrency ?? 'PEN'),
                 'discount_type' => $calculated['discount_type'],
                 'discount_value' => $calculated['discount_value'],
                 'discount_amount' => $calculated['discount_amount'],
@@ -101,17 +103,19 @@ class SalesNoteService
                     'total_amount' => $line['total_amount'],
                 ]);
 
-                $this->inventoryService->recordMovement(
-                    product: $product,
-                    warehouse: $warehouse,
-                    type: StockMovementType::Sale,
-                    quantity: $line['quantity'],
-                    actor: $actor,
-                    unitCost: $product->cost_price !== null ? (float) $product->cost_price : null,
-                    notes: "Nota de Venta {$note->note_number}".($customer ? " - {$customer->name}" : ''),
-                    referenceType: 'sales_note',
-                    referenceId: $note->id
-                );
+                if ($product->item_type === null || $product->item_type->isPhysical()) {
+                    $this->inventoryService->recordMovement(
+                        product: $product,
+                        warehouse: $warehouse,
+                        type: StockMovementType::Sale,
+                        quantity: $line['quantity'],
+                        actor: $actor,
+                        unitCost: $product->cost_price !== null ? (float) $product->cost_price : null,
+                        notes: "Nota de Venta {$note->note_number}".($customer ? " - {$customer->name}" : ''),
+                        referenceType: 'sales_note',
+                        referenceId: $note->id
+                    );
+                }
             }
 
             return $note->load(['customer', 'warehouse', 'priceList', 'items.unitOfMeasure']);
@@ -148,6 +152,10 @@ class SalesNoteService
             if ($locked->stock_deducted) {
                 foreach ($locked->items as $item) {
                     /** @var SalesNoteItem $item */
+                    if ($item->product->item_type !== null && ! $item->product->item_type->isPhysical()) {
+                        continue;
+                    }
+
                     $this->inventoryService->recordMovement(
                         product: $item->product,
                         warehouse: $locked->warehouse,
