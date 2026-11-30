@@ -2,10 +2,16 @@
 
 namespace App\Providers;
 
+use App\Actions\Fortify\ConfirmEmailTwoFactorAuthentication;
 use App\Actions\Fortify\CreateNewUser;
+use App\Actions\Fortify\EnableEmailTwoFactorAuthentication;
 use App\Actions\Fortify\ResetUserPassword;
+use App\Http\Requests\Auth\EmailTwoFactorLoginRequest;
+use App\Http\Responses\FailedEmailTwoFactorLoginResponse;
 use App\Models\User;
 use App\Modules\Identity\Enums\UserStatus;
+use App\Modules\Identity\Services\EmailTwoFactorCodeService;
+use App\Modules\Identity\Services\EmailTwoFactorProvider;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Event;
@@ -16,11 +22,17 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\Rules\Password;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
+use Laravel\Fortify\Actions\ConfirmTwoFactorAuthentication;
+use Laravel\Fortify\Actions\EnableTwoFactorAuthentication;
+use Laravel\Fortify\Contracts\FailedTwoFactorLoginResponse;
+use Laravel\Fortify\Contracts\TwoFactorAuthenticationProvider;
+use Laravel\Fortify\Events\TwoFactorAuthenticationChallenged;
 use Laravel\Fortify\Events\TwoFactorAuthenticationConfirmed;
 use Laravel\Fortify\Events\TwoFactorAuthenticationDisabled;
 use Laravel\Fortify\Events\ValidTwoFactorAuthenticationCodeProvided;
 use Laravel\Fortify\Features;
 use Laravel\Fortify\Fortify;
+use Laravel\Fortify\Http\Requests\TwoFactorLoginRequest;
 
 class FortifyServiceProvider extends ServiceProvider
 {
@@ -29,7 +41,11 @@ class FortifyServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
-        //
+        $this->app->singleton(TwoFactorAuthenticationProvider::class, EmailTwoFactorProvider::class);
+        $this->app->bind(EnableTwoFactorAuthentication::class, EnableEmailTwoFactorAuthentication::class);
+        $this->app->bind(ConfirmTwoFactorAuthentication::class, ConfirmEmailTwoFactorAuthentication::class);
+        $this->app->bind(TwoFactorLoginRequest::class, EmailTwoFactorLoginRequest::class);
+        $this->app->singleton(FailedTwoFactorLoginResponse::class, FailedEmailTwoFactorLoginResponse::class);
     }
 
     /**
@@ -107,7 +123,17 @@ class FortifyServiceProvider extends ServiceProvider
             ]));
         }
 
-        Fortify::twoFactorChallengeView(fn () => Inertia::render('auth/two-factor-challenge'));
+        Fortify::twoFactorChallengeView(function (Request $request) {
+            $challengedId = $request->session()->get('login.id');
+            $user = $challengedId !== null ? User::find($challengedId) : null;
+            $codeService = app(EmailTwoFactorCodeService::class);
+
+            return Inertia::render('auth/two-factor-challenge', [
+                'email' => $user instanceof User ? $codeService->maskEmail($user->email) : null,
+                'status' => $request->session()->get('status'),
+                'cooldownSeconds' => $user instanceof User ? $codeService->secondsUntilCanResend($user) : 0,
+            ]);
+        });
 
         Fortify::confirmPasswordView(fn () => Inertia::render('auth/confirm-password'));
 
@@ -133,20 +159,28 @@ class FortifyServiceProvider extends ServiceProvider
     }
 
     /**
-     * Configure session state tracking for completed two-factor challenges.
+     * Configure session state tracking and email code delivery for two-factor challenges.
      */
     private function configureTwoFactorSessionHandling(): void
     {
-        Event::listen(ValidTwoFactorAuthenticationCodeProvided::class, function () {
+        Event::listen(TwoFactorAuthenticationChallenged::class, function (TwoFactorAuthenticationChallenged $event): void {
+            app(EmailTwoFactorCodeService::class)->issue(
+                $event->user,
+                EmailTwoFactorCodeService::PURPOSE_CHALLENGE,
+            );
+        });
+
+        Event::listen(ValidTwoFactorAuthenticationCodeProvided::class, function (): void {
             session()->put('auth.2fa_passed', true);
         });
 
-        Event::listen(TwoFactorAuthenticationConfirmed::class, function () {
+        Event::listen(TwoFactorAuthenticationConfirmed::class, function (): void {
             session()->put('auth.2fa_passed', true);
         });
 
-        Event::listen(TwoFactorAuthenticationDisabled::class, function () {
+        Event::listen(TwoFactorAuthenticationDisabled::class, function (TwoFactorAuthenticationDisabled $event): void {
             session()->forget('auth.2fa_passed');
+            app(EmailTwoFactorCodeService::class)->clearForUser($event->user);
         });
     }
 }

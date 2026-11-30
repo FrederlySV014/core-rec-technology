@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\Auth\TwoFactorEmailCodeController;
 use App\Http\Controllers\Settings\ProfileController;
 use App\Http\Controllers\Settings\SecurityController;
 use Illuminate\Auth\Middleware\RequirePassword;
@@ -18,6 +19,22 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::delete('user/two-factor-authentication', [SecurityController::class, 'disableTwoFactorAuthentication'])
         ->middleware('throttle:6,1')
         ->name('two-factor.disable');
+
+    Route::post('user/two-factor-authentication/resend', [TwoFactorEmailCodeController::class, 'resendSetup'])
+        ->middleware(['password.confirm', 'throttle:3,1'])
+        ->name('two-factor.resend');
+
+    Route::get('user/two-factor-qr-code', static fn (): never => abort(404))
+        ->name('two-factor.qr-code');
+
+    Route::get('user/two-factor-secret-key', static fn (): never => abort(404))
+        ->name('two-factor.secret-key');
+
+    Route::get('user/two-factor-recovery-codes', static fn (): never => abort(404))
+        ->name('two-factor.recovery-codes');
+
+    Route::post('user/two-factor-recovery-codes', static fn (): never => abort(404))
+        ->name('two-factor.regenerate-recovery-codes');
 
     Route::get('settings/security', [SecurityController::class, 'edit'])
         ->middleware(RequirePassword::class)

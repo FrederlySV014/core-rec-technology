@@ -34,7 +34,11 @@ class CentralAuditLog extends Model
     public const SENSITIVE_KEY_PATTERNS = [
         'password',
         'secret',
+        'secret_hash',
+        'code_hash',
         'recovery_code',
+        'two_factor_code',
+        'two_factor_email_code',
         'remember_token',
         'access_token',
         'refresh_token',

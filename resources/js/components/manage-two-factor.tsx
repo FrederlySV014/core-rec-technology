@@ -1,44 +1,29 @@
 import { Form } from '@inertiajs/react';
-import { ShieldCheck } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { MailCheck, ShieldCheck } from 'lucide-react';
+import { useState } from 'react';
 import Heading from '@/components/heading';
-import TwoFactorRecoveryCodes from '@/components/two-factor-recovery-codes';
+import InputError from '@/components/input-error';
 import TwoFactorSetupModal from '@/components/two-factor-setup-modal';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { useTwoFactorAuth } from '@/hooks/use-two-factor-auth';
 import { disable, enable } from '@/routes/two-factor';
 
 export type Props = {
     canManageTwoFactor?: boolean;
     requiresConfirmation?: boolean;
     twoFactorEnabled?: boolean;
+    twoFactorPendingConfirmation?: boolean;
+    twoFactorEmail?: string | null;
+    twoFactorCooldownSeconds?: number;
+    isPrivileged?: boolean;
 };
 
 export default function ManageTwoFactor(props: Props) {
-    const requiresConfirmation = props.requiresConfirmation ?? false;
     const twoFactorEnabled = props.twoFactorEnabled ?? false;
-
-    const {
-        qrCodeSvg,
-        hasSetupData,
-        manualSetupKey,
-        clearSetupData,
-        clearTwoFactorAuthData,
-        fetchSetupData,
-        recoveryCodesList,
-        fetchRecoveryCodes,
-        errors,
-    } = useTwoFactorAuth();
+    const twoFactorPendingConfirmation =
+        props.twoFactorPendingConfirmation ?? false;
+    const isPrivileged = props.isPrivileged ?? false;
     const [showSetupModal, setShowSetupModal] = useState<boolean>(false);
-    const prevTwoFactorEnabled = useRef(twoFactorEnabled);
-
-    useEffect(() => {
-        if (prevTwoFactorEnabled.current && !twoFactorEnabled) {
-            clearTwoFactorAuthData();
-        }
-
-        prevTwoFactorEnabled.current = twoFactorEnabled;
-    }, [twoFactorEnabled, clearTwoFactorAuthData]);
 
     if (!(props.canManageTwoFactor ?? false)) {
         return null;
@@ -48,51 +33,65 @@ export default function ManageTwoFactor(props: Props) {
         <div className="space-y-6">
             <Heading
                 variant="small"
-                title="Two-factor authentication"
-                description="Manage your two-factor authentication settings"
+                title="Autenticación en dos pasos por correo"
+                description="Protege tu cuenta con códigos de verificación de un solo uso enviados a tu correo electrónico."
             />
             {twoFactorEnabled ? (
                 <div className="flex flex-col items-start justify-start space-y-4">
+                    <Badge
+                        variant="outline"
+                        className="border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                    >
+                        <MailCheck className="mr-1.5 size-3.5" />
+                        Activado — Correo electrónico
+                    </Badge>
+
                     <p className="text-sm text-muted-foreground">
-                        You will be prompted for a secure, random pin during
-                        login, which you can retrieve from the TOTP-supported
-                        application on your phone.
+                        {props.twoFactorEmail
+                            ? `En cada inicio de sesión enviaremos un código de verificación de 8 dígitos a ${props.twoFactorEmail}. Cada código es de un solo uso y caduca en 10 minutos.`
+                            : 'En cada inicio de sesión enviaremos un código de verificación de 8 dígitos a tu correo electrónico. Cada código es de un solo uso y caduca en 10 minutos.'}
                     </p>
 
-                    <div className="relative inline">
-                        <Form {...disable.form()}>
-                            {({ processing }) => (
-                                <Button
-                                    variant="destructive"
-                                    type="submit"
-                                    disabled={processing}
-                                >
-                                    Disable 2FA
-                                </Button>
-                            )}
-                        </Form>
-                    </div>
-
-                    <TwoFactorRecoveryCodes
-                        recoveryCodesList={recoveryCodesList}
-                        fetchRecoveryCodes={fetchRecoveryCodes}
-                        errors={errors}
-                    />
+                    {isPrivileged ? (
+                        <p className="text-xs text-muted-foreground">
+                            La verificación en dos pasos es obligatoria para
+                            cuentas con privilegios administrativos o de
+                            titularidad.
+                        </p>
+                    ) : (
+                        <div className="relative inline">
+                            <Form {...disable.form()}>
+                                {({ processing, errors }) => (
+                                    <div className="space-y-2">
+                                        <Button
+                                            variant="destructive"
+                                            type="submit"
+                                            disabled={processing}
+                                        >
+                                            Desactivar 2FA
+                                        </Button>
+                                        <InputError
+                                            message={errors.two_factor}
+                                        />
+                                    </div>
+                                )}
+                            </Form>
+                        </div>
+                    )}
                 </div>
             ) : (
                 <div className="flex flex-col items-start justify-start space-y-4">
                     <p className="text-sm text-muted-foreground">
-                        When you enable two-factor authentication, you will be
-                        prompted for a secure pin during login. This pin can be
-                        retrieved from a TOTP-supported application on your
-                        phone.
+                        Al activar la autenticación en dos pasos, solicitaremos
+                        un código de 8 dígitos enviado a tu correo electrónico
+                        cada vez que inicies sesión.
                     </p>
 
-                    <div>
-                        {hasSetupData ? (
+                    <div className="flex flex-wrap items-center gap-3">
+                        {twoFactorPendingConfirmation ? (
                             <Button onClick={() => setShowSetupModal(true)}>
-                                <ShieldCheck />
-                                Continue setup
+                                <ShieldCheck className="mr-2 size-4" />
+                                Continuar verificación
                             </Button>
                         ) : (
                             <Form
@@ -101,7 +100,7 @@ export default function ManageTwoFactor(props: Props) {
                             >
                                 {({ processing }) => (
                                     <Button type="submit" disabled={processing}>
-                                        Enable 2FA
+                                        Activar 2FA
                                     </Button>
                                 )}
                             </Form>
@@ -113,13 +112,8 @@ export default function ManageTwoFactor(props: Props) {
             <TwoFactorSetupModal
                 isOpen={showSetupModal}
                 onClose={() => setShowSetupModal(false)}
-                requiresConfirmation={requiresConfirmation}
-                twoFactorEnabled={twoFactorEnabled}
-                qrCodeSvg={qrCodeSvg}
-                manualSetupKey={manualSetupKey}
-                clearSetupData={clearSetupData}
-                fetchSetupData={fetchSetupData}
-                errors={errors}
+                email={props.twoFactorEmail}
+                cooldownSeconds={props.twoFactorCooldownSeconds}
             />
         </div>
     );

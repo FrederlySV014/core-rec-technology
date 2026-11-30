@@ -4,6 +4,7 @@ namespace App\Http\Middleware;
 
 use App\Modules\Access\DTOs\CompanyContext;
 use App\Modules\Access\Services\PrivilegeService;
+use App\Modules\Identity\Services\EmailTwoFactorCodeService;
 use Closure;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
@@ -12,7 +13,8 @@ use Symfony\Component\HttpFoundation\Response;
 class EnsurePrivilegedUserHasTwoFactorEnabled
 {
     public function __construct(
-        protected PrivilegeService $privilegeService
+        protected PrivilegeService $privilegeService,
+        protected EmailTwoFactorCodeService $emailTwoFactorCodeService,
     ) {}
 
     /**
@@ -71,12 +73,13 @@ class EnsurePrivilegedUserHasTwoFactorEnabled
                 ], 403);
             }
 
-            // Set login.id for Fortify challenge handling
+            // Set login.id for Fortify challenge handling and issue an 8-digit email code if needed
             $request->session()->put('login.id', $user->getKey());
+            $this->emailTwoFactorCodeService->issueIfMissingOrExpired($user, EmailTwoFactorCodeService::PURPOSE_CHALLENGE);
 
             Inertia::flash('toast', [
                 'type' => 'warning',
-                'message' => 'Por favor verifique su código 2FA para acceder al ámbito administrativo.',
+                'message' => 'Por favor verifique su código de 8 dígitos enviado por correo para acceder al ámbito administrativo.',
             ]);
 
             return redirect()->route('two-factor.login');

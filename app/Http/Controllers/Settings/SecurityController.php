@@ -7,6 +7,7 @@ use App\Http\Requests\Settings\PasswordUpdateRequest;
 use App\Http\Requests\Settings\TwoFactorAuthenticationRequest;
 use App\Modules\Access\Services\PrivilegeService;
 use App\Modules\Audit\Models\CentralAuditLog;
+use App\Modules\Identity\Services\EmailTwoFactorCodeService;
 use Carbon\Carbon;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -24,19 +25,31 @@ class SecurityController extends Controller
     /**
      * Show the user's security settings page.
      */
-    public function edit(TwoFactorAuthenticationRequest $request, PrivilegeService $privilegeService): Response
-    {
+    public function edit(
+        TwoFactorAuthenticationRequest $request,
+        PrivilegeService $privilegeService,
+        EmailTwoFactorCodeService $codeService,
+    ): Response {
+        $user = $request->user();
+
         $props = [
             'canManageTwoFactor' => Features::canManageTwoFactorAuthentication(),
             'passwordRules' => Password::defaults()->toPasswordRulesString(),
-            'isPrivileged' => $privilegeService->isPrivileged($request->user()),
+            'isPrivileged' => $privilegeService->isPrivileged($user),
         ];
 
         if (Features::canManageTwoFactorAuthentication()) {
             $request->ensureStateIsValid();
 
-            $props['twoFactorEnabled'] = $request->user()->hasEnabledTwoFactorAuthentication();
+            $pendingConfirmation = $user->two_factor_secret !== null && $user->two_factor_confirmed_at === null;
+
+            $props['twoFactorEnabled'] = $user->hasEnabledTwoFactorAuthentication();
             $props['requiresConfirmation'] = Features::optionEnabled(Features::twoFactorAuthentication(), 'confirm');
+            $props['twoFactorPendingConfirmation'] = $pendingConfirmation;
+            $props['twoFactorEmail'] = $codeService->maskEmail($user->email);
+            $props['twoFactorCooldownSeconds'] = $pendingConfirmation
+                ? $codeService->secondsUntilCanResend($user)
+                : 0;
         }
 
         // Query active browser sessions

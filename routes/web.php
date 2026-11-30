@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\Auth\CompanyInvitationController;
+use App\Http\Controllers\Auth\TwoFactorEmailCodeController;
 use App\Http\Controllers\Company\CompanyMemberController;
 use App\Http\Controllers\Company\CompanyOwnershipTransferController;
 use App\Http\Controllers\Company\CompanyRoleController;
@@ -838,6 +839,11 @@ Route::middleware(['auth', 'verified'])->group(function () {
 
     Route::post('invitations/{token}/accept', [CompanyInvitationController::class, 'accept'])->name('invitations.accept');
 });
+
+// Public Two-Factor Email Code Resend route
+Route::post('two-factor-challenge/resend', [TwoFactorEmailCodeController::class, 'resendChallenge'])
+    ->middleware(['guest:'.config('fortify.guard', 'web'), 'throttle:3,1'])
+    ->name('two-factor.login.resend');
 
 // Public Invitation acceptance routes
 Route::get('invitations/{token}', [CompanyInvitationController::class, 'show'])->name('invitations.show');

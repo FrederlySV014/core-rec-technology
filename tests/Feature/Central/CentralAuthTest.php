@@ -236,8 +236,8 @@ describe('Central Authentication (Phase 3)', function () {
             'email' => 'twofactor@rec-technology.com',
             'password' => Hash::make('Secret123#'),
             'status' => UserStatus::Active,
-            'two_factor_secret' => encrypt('JBSWY3DPEHPK3PXP'),
-            'two_factor_recovery_codes' => encrypt(json_encode(['code-1', 'code-2'])),
+            'two_factor_secret' => encrypt(bin2hex(random_bytes(32))),
+            'two_factor_recovery_codes' => null,
             'two_factor_confirmed_at' => now(),
         ]);
 
@@ -255,9 +255,9 @@ describe('Central Authentication (Phase 3)', function () {
         $user->status = UserStatus::Suspended;
         $user->save();
 
-        // Step 2: Attempt to submit 2FA code while suspended
+        // Step 2: Attempt to submit 2FA email code while suspended
         $challengeResponse = $this->post('/two-factor-challenge', [
-            'recovery_code' => 'code-1',
+            'code' => '12345678',
         ]);
 
         $challengeResponse->assertRedirect('/login');

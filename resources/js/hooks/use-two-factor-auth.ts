@@ -1,111 +1,44 @@
-import { useHttp } from '@inertiajs/react';
-import { useCallback, useState } from 'react';
-import { qrCode, recoveryCodes, secretKey } from '@/routes/two-factor';
+import { useCallback, useEffect, useState } from 'react';
 
-export type UseTwoFactorAuthReturn = {
-    qrCodeSvg: string | null;
-    manualSetupKey: string | null;
-    recoveryCodesList: string[];
-    hasSetupData: boolean;
-    errors: string[];
-    clearErrors: () => void;
-    clearSetupData: () => void;
-    clearTwoFactorAuthData: () => void;
-    fetchQrCode: () => Promise<void>;
-    fetchSetupKey: () => Promise<void>;
-    fetchSetupData: () => Promise<void>;
-    fetchRecoveryCodes: () => Promise<void>;
-};
+export const OTP_MAX_LENGTH = 8;
 
-export const OTP_MAX_LENGTH = 6;
+export const OTP_RESEND_COOLDOWN_SECONDS = 60;
 
-export const useTwoFactorAuth = (): UseTwoFactorAuthReturn => {
-    const { submit } = useHttp();
+export function useResendCooldown(initialSeconds = 0): {
+    remainingSeconds: number;
+    resetCooldown: (seconds?: number) => void;
+} {
+    const [remainingSeconds, setRemainingSeconds] = useState<number>(
+        Math.max(0, initialSeconds),
+    );
+    const [prevInitial, setPrevInitial] = useState<number>(initialSeconds);
 
-    const [qrCodeSvg, setQrCodeSvg] = useState<string | null>(null);
-    const [manualSetupKey, setManualSetupKey] = useState<string | null>(null);
-    const [recoveryCodesList, setRecoveryCodesList] = useState<string[]>([]);
-    const [errors, setErrors] = useState<string[]>([]);
+    if (prevInitial !== initialSeconds) {
+        setPrevInitial(initialSeconds);
+        setRemainingSeconds(Math.max(0, initialSeconds));
+    }
 
-    const hasSetupData = qrCodeSvg !== null && manualSetupKey !== null;
-
-    const clearErrors = useCallback((): void => {
-        setErrors([]);
-    }, []);
-
-    const clearSetupData = useCallback((): void => {
-        setManualSetupKey(null);
-        setQrCodeSvg(null);
-        setErrors([]);
-    }, []);
-
-    const clearTwoFactorAuthData = useCallback((): void => {
-        setManualSetupKey(null);
-        setQrCodeSvg(null);
-        setErrors([]);
-        setRecoveryCodesList([]);
-    }, []);
-
-    const fetchQrCode = useCallback(async (): Promise<void> => {
-        try {
-            const { svg } = (await submit(qrCode())) as {
-                svg: string;
-                url: string;
-            };
-
-            setQrCodeSvg(svg);
-        } catch {
-            setErrors((prev) => [...prev, 'Failed to fetch QR code']);
-            setQrCodeSvg(null);
+    useEffect(() => {
+        if (remainingSeconds <= 0) {
+            return;
         }
-    }, [submit]);
 
-    const fetchSetupKey = useCallback(async (): Promise<void> => {
-        try {
-            const { secretKey: key } = (await submit(secretKey())) as {
-                secretKey: string;
-            };
+        const timer = window.setInterval(() => {
+            setRemainingSeconds((current) => (current > 1 ? current - 1 : 0));
+        }, 1000);
 
-            setManualSetupKey(key);
-        } catch {
-            setErrors((prev) => [...prev, 'Failed to fetch a setup key']);
-            setManualSetupKey(null);
-        }
-    }, [submit]);
+        return () => window.clearInterval(timer);
+    }, [remainingSeconds]);
 
-    const fetchRecoveryCodes = useCallback(async (): Promise<void> => {
-        try {
-            setErrors([]);
-            const codes = (await submit(recoveryCodes())) as string[];
-            setRecoveryCodesList(codes);
-        } catch {
-            setErrors((prev) => [...prev, 'Failed to fetch recovery codes']);
-            setRecoveryCodesList([]);
-        }
-    }, [submit]);
-
-    const fetchSetupData = useCallback(async (): Promise<void> => {
-        try {
-            setErrors([]);
-            await Promise.all([fetchQrCode(), fetchSetupKey()]);
-        } catch {
-            setQrCodeSvg(null);
-            setManualSetupKey(null);
-        }
-    }, [fetchQrCode, fetchSetupKey]);
+    const resetCooldown = useCallback(
+        (seconds = OTP_RESEND_COOLDOWN_SECONDS): void => {
+            setRemainingSeconds(Math.max(0, seconds));
+        },
+        [],
+    );
 
     return {
-        qrCodeSvg,
-        manualSetupKey,
-        recoveryCodesList,
-        hasSetupData,
-        errors,
-        clearErrors,
-        clearSetupData,
-        clearTwoFactorAuthData,
-        fetchQrCode,
-        fetchSetupKey,
-        fetchSetupData,
-        fetchRecoveryCodes,
+        remainingSeconds,
+        resetCooldown,
     };
-};
+}

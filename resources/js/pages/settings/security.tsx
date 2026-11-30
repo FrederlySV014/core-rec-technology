@@ -145,6 +145,12 @@ export default function Security(props: Props) {
                 canManageTwoFactor={props.canManageTwoFactor}
                 requiresConfirmation={props.requiresConfirmation}
                 twoFactorEnabled={props.twoFactorEnabled}
+                twoFactorPendingConfirmation={
+                    props.twoFactorPendingConfirmation
+                }
+                twoFactorEmail={props.twoFactorEmail}
+                twoFactorCooldownSeconds={props.twoFactorCooldownSeconds}
+                isPrivileged={props.isPrivileged}
             />
 
             <div className="space-y-6 border-t pt-6">

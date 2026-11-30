@@ -17,7 +17,6 @@ use App\Modules\Licensing\Models\Module;
 use Database\Seeders\CentralDatabaseSeeder;
 use Illuminate\Console\Command;
 use Illuminate\Support\Str;
-use Laravel\Fortify\RecoveryCode;
 
 class SeedDemoEnvironmentCommand extends Command
 {
@@ -316,8 +315,8 @@ class SeedDemoEnvironmentCommand extends Command
                 'password' => $hashedPassword,
                 'status' => UserStatus::Active,
                 'email_verified_at' => now(),
-                'two_factor_secret' => encrypt('JBSWY3DPEHPK3PXP'),
-                'two_factor_recovery_codes' => encrypt(json_encode(array_map(fn () => RecoveryCode::generate(), range(1, 8)))),
+                'two_factor_secret' => encrypt(bin2hex(random_bytes(32))),
+                'two_factor_recovery_codes' => null,
                 'two_factor_confirmed_at' => now(),
             ]
         );
@@ -334,8 +333,8 @@ class SeedDemoEnvironmentCommand extends Command
                 'password' => $hashedPassword,
                 'status' => UserStatus::Active,
                 'email_verified_at' => now(),
-                'two_factor_secret' => encrypt('JBSWY3DPEHPK3PXP'),
-                'two_factor_recovery_codes' => encrypt(json_encode(array_map(fn () => RecoveryCode::generate(), range(1, 8)))),
+                'two_factor_secret' => encrypt(bin2hex(random_bytes(32))),
+                'two_factor_recovery_codes' => null,
                 'two_factor_confirmed_at' => now(),
             ]
         );
@@ -352,8 +351,8 @@ class SeedDemoEnvironmentCommand extends Command
                 'password' => $hashedPassword,
                 'status' => UserStatus::Active,
                 'email_verified_at' => now(),
-                'two_factor_secret' => encrypt('JBSWY3DPEHPK3PXP'),
-                'two_factor_recovery_codes' => encrypt(json_encode(array_map(fn () => RecoveryCode::generate(), range(1, 8)))),
+                'two_factor_secret' => encrypt(bin2hex(random_bytes(32))),
+                'two_factor_recovery_codes' => null,
                 'two_factor_confirmed_at' => now(),
             ]
         );
@@ -386,8 +385,8 @@ class SeedDemoEnvironmentCommand extends Command
                 'password' => $hashedPassword,
                 'status' => UserStatus::Active,
                 'email_verified_at' => now(),
-                'two_factor_secret' => encrypt('JBSWY3DPEHPK3PXP'),
-                'two_factor_recovery_codes' => encrypt(json_encode(array_map(fn () => RecoveryCode::generate(), range(1, 8)))),
+                'two_factor_secret' => encrypt(bin2hex(random_bytes(32))),
+                'two_factor_recovery_codes' => null,
                 'two_factor_confirmed_at' => now(),
             ]
         );
@@ -406,8 +405,8 @@ class SeedDemoEnvironmentCommand extends Command
                 'password' => $hashedPassword,
                 'status' => UserStatus::Active,
                 'email_verified_at' => now(),
-                'two_factor_secret' => encrypt('JBSWY3DPEHPK3PXP'),
-                'two_factor_recovery_codes' => encrypt(json_encode(array_map(fn () => RecoveryCode::generate(), range(1, 8)))),
+                'two_factor_secret' => encrypt(bin2hex(random_bytes(32))),
+                'two_factor_recovery_codes' => null,
                 'two_factor_confirmed_at' => now(),
             ]
         );
@@ -482,8 +481,8 @@ class SeedDemoEnvironmentCommand extends Command
                 'password' => $hashedPassword,
                 'status' => UserStatus::Active,
                 'email_verified_at' => now(),
-                'two_factor_secret' => encrypt('JBSWY3DPEHPK3PXP'),
-                'two_factor_recovery_codes' => encrypt(json_encode(array_map(fn () => RecoveryCode::generate(), range(1, 8)))),
+                'two_factor_secret' => encrypt(bin2hex(random_bytes(32))),
+                'two_factor_recovery_codes' => null,
                 'two_factor_confirmed_at' => now(),
             ]
         );
@@ -502,8 +501,8 @@ class SeedDemoEnvironmentCommand extends Command
                 'password' => $hashedPassword,
                 'status' => UserStatus::Active,
                 'email_verified_at' => now(),
-                'two_factor_secret' => encrypt('JBSWY3DPEHPK3PXP'),
-                'two_factor_recovery_codes' => encrypt(json_encode(array_map(fn () => RecoveryCode::generate(), range(1, 8)))),
+                'two_factor_secret' => encrypt(bin2hex(random_bytes(32))),
+                'two_factor_recovery_codes' => null,
                 'two_factor_confirmed_at' => now(),
             ]
         );
@@ -522,8 +521,8 @@ class SeedDemoEnvironmentCommand extends Command
                 'password' => $hashedPassword,
                 'status' => UserStatus::Active,
                 'email_verified_at' => now(),
-                'two_factor_secret' => encrypt('JBSWY3DPEHPK3PXP'),
-                'two_factor_recovery_codes' => encrypt(json_encode(array_map(fn () => RecoveryCode::generate(), range(1, 8)))),
+                'two_factor_secret' => encrypt(bin2hex(random_bytes(32))),
+                'two_factor_recovery_codes' => null,
                 'two_factor_confirmed_at' => now(),
             ]
         );
@@ -542,8 +541,8 @@ class SeedDemoEnvironmentCommand extends Command
                 'password' => $hashedPassword,
                 'status' => UserStatus::Active,
                 'email_verified_at' => now(),
-                'two_factor_secret' => encrypt('JBSWY3DPEHPK3PXP'),
-                'two_factor_recovery_codes' => encrypt(json_encode(array_map(fn () => RecoveryCode::generate(), range(1, 8)))),
+                'two_factor_secret' => encrypt(bin2hex(random_bytes(32))),
+                'two_factor_recovery_codes' => null,
                 'two_factor_confirmed_at' => now(),
             ]
         );
@@ -562,8 +561,8 @@ class SeedDemoEnvironmentCommand extends Command
                 'password' => $hashedPassword,
                 'status' => UserStatus::Active,
                 'email_verified_at' => now(),
-                'two_factor_secret' => encrypt('JBSWY3DPEHPK3PXP'),
-                'two_factor_recovery_codes' => encrypt(json_encode(array_map(fn () => RecoveryCode::generate(), range(1, 8)))),
+                'two_factor_secret' => encrypt(bin2hex(random_bytes(32))),
+                'two_factor_recovery_codes' => null,
                 'two_factor_confirmed_at' => now(),
             ]
         );
@@ -689,8 +688,8 @@ class SeedDemoEnvironmentCommand extends Command
                 'password' => $hashedPassword,
                 'status' => UserStatus::Active,
                 'email_verified_at' => now(),
-                'two_factor_secret' => encrypt('JBSWY3DPEHPK3PXP'),
-                'two_factor_recovery_codes' => encrypt(json_encode(array_map(fn () => RecoveryCode::generate(), range(1, 8)))),
+                'two_factor_secret' => encrypt(bin2hex(random_bytes(32))),
+                'two_factor_recovery_codes' => null,
                 'two_factor_confirmed_at' => now(),
             ]
         );
@@ -699,7 +698,7 @@ class SeedDemoEnvironmentCommand extends Command
             ['status' => MembershipStatus::Active, 'joined_at' => now()]
         );
         $mem2fa->syncRoles([$cashierRoleA->id]);
-        $accounts[] = ['two-factor-user@demo.local', 'Usuario con 2FA Activo', 'Activo', 'Ninguno', 'andina-store', 'Activa', 'sales_cashier', 'Exige desafío TOTP (/two-factor-challenge) o código de recuperación'];
+        $accounts[] = ['two-factor-user@demo.local', 'Usuario con 2FA Activo', 'Activo', 'Ninguno', 'andina-store', 'Activa', 'sales_cashier', 'Exige código de verificación de 8 dígitos enviado por correo (/two-factor-challenge)'];
 
         $this->newLine();
         $this->info('Ambiente de demostración preparado exitosamente.');
